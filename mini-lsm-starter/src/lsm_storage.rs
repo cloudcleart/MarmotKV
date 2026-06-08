@@ -299,7 +299,10 @@ impl LsmStorageInner {
     /// Get a key from the storage.
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
         let guard = self.state.read();
-        Ok(guard.memtable.get(key).and_then(|value| (!value.is_empty()).then_some(value)))
+        Ok(guard
+            .memtable
+            .get(key)
+            .and_then(|value| (!value.is_empty()).then_some(value)))
     }
 
     /// Write a batch of data into the storage. Implement in week 2 day 7.
