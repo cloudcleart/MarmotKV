@@ -299,7 +299,17 @@ impl LsmStorageInner {
     /// Get a key from the storage.
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
         let guard = self.state.read();
-        Ok(guard.memtable.get(key).and_then(|value| (!value.is_empty()).then_some(value)))
+        // Search from the newest memtable to the oldest so the latest version wins.
+        if let Some(value) = guard.memtable.get(key) {
+            // An empty value is a tombstone and must hide values in older memtables.
+            return Ok((!value.is_empty()).then_some(value));
+        }
+        for memtable in &guard.imm_memtables {
+            if let Some(value) = memtable.get(key) {
+                return Ok((!value.is_empty()).then_some(value));
+            }
+        }
+        Ok(None)
     }
 
     /// Write a batch of data into the storage. Implement in week 2 day 7.
@@ -331,9 +341,12 @@ impl LsmStorageInner {
 
     fn try_freeze(&self, estimated_size: usize) -> Result<()> {
         if estimated_size >= self.options.target_sst_size {
+            // Serialize state changes, then check again in case another writer
+            // already froze the full memtable while this thread was waiting.
             let state_lock = self.state_lock.lock();
             let guard = self.state.read();
             if guard.memtable.approximate_size() >= self.options.target_sst_size {
+                // Drop the read lock before force_freeze_memtable takes the write lock.
                 drop(guard);
                 self.force_freeze_memtable(&state_lock)?;
             }
@@ -366,8 +379,10 @@ impl LsmStorageInner {
         let new_memtable = Arc::new(MemTable::create(self.next_sst_id()));
 
         let mut guard = self.state.write();
+        // Build a new state snapshot and atomically replace the current one.
         let mut snapshot = guard.as_ref().clone();
         let old_memtable = std::mem::replace(&mut snapshot.memtable, new_memtable);
+        // Immutable memtables are stored from newest to oldest.
         snapshot.imm_memtables.insert(0, old_memtable);
         *guard = Arc::new(snapshot);
         Ok(())
