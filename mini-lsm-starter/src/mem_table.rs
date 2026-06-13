@@ -130,7 +130,8 @@ impl MemTable {
             map: self.map.clone(),
             iter_builder: |map| map.range((lower, upper)),
             item: (Bytes::new(), Bytes::new()),
-        }.build();
+        }
+        .build();
         iter.next().expect("memtable iterator cannot fail");
         iter
     }

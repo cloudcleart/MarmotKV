@@ -17,6 +17,7 @@
 
 use std::cmp::{self};
 use std::collections::BinaryHeap;
+use std::collections::binary_heap::PeekMut;
 
 use anyhow::Result;
 
@@ -59,7 +60,20 @@ pub struct MergeIterator<I: StorageIterator> {
 
 impl<I: StorageIterator> MergeIterator<I> {
     pub fn create(iters: Vec<Box<I>>) -> Self {
-        unimplemented!()
+        let mut heap = BinaryHeap::new();
+        for (index, iter) in iters.into_iter().enumerate() {
+            // Invalid iterators have no key and therefore must not enter the heap.
+            if iter.is_valid() {
+                heap.push(HeapWrapper(index, iter));
+            }
+        }
+
+        // Keep the next item outside the heap so key/value can borrow it directly.
+        let current = heap.pop();
+        Self {
+            iters: heap,
+            current,
+        }
     }
 }
 
@@ -69,18 +83,71 @@ impl<I: 'static + for<'a> StorageIterator<KeyType<'a> = KeySlice<'a>>> StorageIt
     type KeyType<'a> = KeySlice<'a>;
 
     fn key(&self) -> KeySlice<'_> {
-        unimplemented!()
+        self.current.as_ref().unwrap().1.key()
     }
 
     fn value(&self) -> &[u8] {
-        unimplemented!()
+        self.current.as_ref().unwrap().1.value()
     }
 
     fn is_valid(&self) -> bool {
-        unimplemented!()
+        self.current
+            .as_ref()
+            .is_some_and(|current| current.1.is_valid())
     }
 
     fn next(&mut self) -> Result<()> {
-        unimplemented!()
+        let Some(current) = self.current.as_mut() else {
+            return Ok(());
+        };
+
+        // Advance every older iterator that currently points to the same key.
+        // This makes each key visible only once, with the lowest input index winning.
+        while let Some(mut iter) = self.iters.peek_mut() {
+            debug_assert!(iter.1.key() >= current.1.key(), "heap invariant violated");
+            if iter.1.key() != current.1.key() {
+                break;
+            }
+
+            // Do not use `?` while holding PeekMut. On error, the iterator is
+            // tainted and must be removed before the heap attempts to reorder it.
+            if let error @ Err(_) = iter.1.next() {
+                PeekMut::pop(iter);
+                return error;
+            }
+            if !iter.1.is_valid() {
+                PeekMut::pop(iter);
+            }
+        }
+
+        current.1.next()?;
+
+        // Select another iterator when the current one reaches the end.
+        if !current.1.is_valid() {
+            if let Some(next) = self.iters.pop() {
+                *current = next;
+            }
+            return Ok(());
+        }
+
+        // The advanced current iterator may no longer contain the smallest key.
+        if let Some(mut next) = self.iters.peek_mut()
+            && *current < *next
+        {
+            std::mem::swap(current, &mut *next);
+        }
+
+        Ok(())
+    }
+
+    fn num_active_iterators(&self) -> usize {
+        self.iters
+            .iter()
+            .map(|iter| iter.1.num_active_iterators())
+            .sum::<usize>()
+            + self.current
+                .as_ref()
+                .map(|iter| iter.1.num_active_iterators())
+                .unwrap_or(0)
     }
 }
