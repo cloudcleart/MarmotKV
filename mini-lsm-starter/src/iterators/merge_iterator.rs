@@ -145,7 +145,8 @@ impl<I: 'static + for<'a> StorageIterator<KeyType<'a> = KeySlice<'a>>> StorageIt
             .iter()
             .map(|iter| iter.1.num_active_iterators())
             .sum::<usize>()
-            + self.current
+            + self
+                .current
                 .as_ref()
                 .map(|iter| iter.1.num_active_iterators())
                 .unwrap_or(0)
