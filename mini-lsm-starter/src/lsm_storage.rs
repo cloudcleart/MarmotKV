@@ -156,20 +156,6 @@ pub enum CompactionFilter {
     Prefix(Bytes),
 }
 
-/// The storage interface of the LSM tree.
-pub(crate) struct LsmStorageInner {
-    pub(crate) state: Arc<RwLock<Arc<LsmStorageState>>>,
-    pub(crate) state_lock: Mutex<()>,
-    path: PathBuf,
-    pub(crate) block_cache: Arc<BlockCache>,
-    next_sst_id: AtomicUsize,
-    pub(crate) options: Arc<LsmStorageOptions>,
-    pub(crate) compaction_controller: CompactionController,
-    pub(crate) manifest: Option<Manifest>,
-    pub(crate) mvcc: Option<LsmMvccInner>,
-    pub(crate) compaction_filters: Arc<Mutex<Vec<CompactionFilter>>>,
-}
-
 /// A thin wrapper for `LsmStorageInner` and the user interface for MiniLSM.
 pub struct MiniLsm {
     pub(crate) inner: Arc<LsmStorageInner>,
@@ -265,6 +251,20 @@ impl MiniLsm {
     }
 }
 
+/// The storage interface of the LSM tree.
+pub(crate) struct LsmStorageInner {
+    pub(crate) state: Arc<RwLock<Arc<LsmStorageState>>>,
+    pub(crate) state_lock: Mutex<()>,
+    path: PathBuf,
+    pub(crate) block_cache: Arc<BlockCache>,
+    next_sst_id: AtomicUsize,
+    pub(crate) options: Arc<LsmStorageOptions>,
+    pub(crate) compaction_controller: CompactionController,
+    pub(crate) manifest: Option<Manifest>,
+    pub(crate) mvcc: Option<LsmMvccInner>,
+    pub(crate) compaction_filters: Arc<Mutex<Vec<CompactionFilter>>>,
+}
+
 impl LsmStorageInner {
     pub(crate) fn next_sst_id(&self) -> usize {
         self.next_sst_id
@@ -321,16 +321,41 @@ impl LsmStorageInner {
 
     /// Get a key from the storage.
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        let guard = self.state.read();
+        let snapshot = {
+            let guard = self.state.read();
+            Arc::clone(&guard)
+        };
+
         // Search from the newest memtable to the oldest so the latest version wins.
-        if let Some(value) = guard.memtable.get(key) {
+        if let Some(value) = snapshot.memtable.get(key) {
             // An empty value is a tombstone and must hide values in older memtables.
             return Ok((!value.is_empty()).then_some(value));
         }
-        for memtable in &guard.imm_memtables {
+        for memtable in &snapshot.imm_memtables {
             if let Some(value) = memtable.get(key) {
                 return Ok((!value.is_empty()).then_some(value));
             }
+        }
+
+        let mut sst_iters = Vec::with_capacity(snapshot.l0_sstables.len());
+        for table_id in &snapshot.l0_sstables {
+            let table = snapshot.sstables[table_id].clone();
+            if range_overlap(
+                Bound::Included(key),
+                Bound::Included(key),
+                table.first_key().as_key_slice(),
+                table.last_key().as_key_slice(),
+            ) {
+                sst_iters.push(Box::new(SsTableIterator::create_and_seek_to_key(
+                    table,
+                    KeySlice::from_slice(key),
+                )?));
+            }
+        }
+
+        let iter = MergeIterator::create(sst_iters);
+        if iter.is_valid() && iter.key().raw_ref() == key && !iter.value().is_empty() {
+            return Ok(Some(Bytes::copy_from_slice(iter.value())));
         }
         Ok(None)
     }
