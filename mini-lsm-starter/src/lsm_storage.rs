@@ -38,7 +38,7 @@ use crate::lsm_iterator::{FusedIterator, LsmIterator};
 use crate::manifest::Manifest;
 use crate::mem_table::{MemTable, map_bound};
 use crate::mvcc::LsmMvccInner;
-use crate::table::{SsTable, SsTableIterator};
+use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
 
 pub type BlockCache = moka::sync::Cache<(usize, usize), Arc<Block>>;
 
@@ -279,6 +279,7 @@ impl LsmStorageInner {
     /// not exist.
     pub(crate) fn open(path: impl AsRef<Path>, options: LsmStorageOptions) -> Result<Self> {
         let path = path.as_ref();
+        std::fs::create_dir_all(path)?;
         let state = LsmStorageState::create(&options);
 
         let compaction_controller = match &options.compaction_options {
@@ -438,7 +439,47 @@ impl LsmStorageInner {
 
     /// Force flush the earliest-created immutable memtable to disk
     pub fn force_flush_next_imm_memtable(&self) -> Result<()> {
-        unimplemented!()
+        // Serialize flush/freeze state changes so two flushers cannot pick the
+        // same immutable memtable or publish SSTs in the wrong order.
+        let _state_lock = self.state_lock.lock();
+
+        // Immutable memtables are stored from newest to oldest, so the last one
+        // is the earliest memtable and should be flushed first.
+        let memtable_to_flush = {
+            let guard = self.state.read();
+            guard
+                .imm_memtables
+                .last()
+                .expect("no immutable memtable to flush")
+                .clone()
+        };
+
+        // Building the SST can be expensive, so do it without holding the state
+        // read/write lock. The state_lock above still protects the flush order.
+        let sst_id = memtable_to_flush.id();
+        let mut builder = SsTableBuilder::new(self.options.block_size);
+        memtable_to_flush.flush(&mut builder)?;
+        let sst = Arc::new(builder.build(
+            sst_id,
+            Some(self.block_cache.clone()),
+            self.path_of_sst(sst_id),
+        )?);
+
+        // Publish the new state atomically: remove the flushed memtable, add the
+        // generated SST to L0, and make the SST object visible to readers.
+        let mut guard = self.state.write();
+        let mut snapshot = guard.as_ref().clone();
+        let flushed_memtable = snapshot
+            .imm_memtables
+            .pop()
+            .expect("immutable memtable disappeared before flush finished");
+        assert_eq!(flushed_memtable.id(), sst_id);
+        snapshot.l0_sstables.insert(0, sst_id);
+        let old_sst = snapshot.sstables.insert(sst_id, sst);
+        assert!(old_sst.is_none());
+        *guard = Arc::new(snapshot);
+
+        Ok(())
     }
 
     pub fn new_txn(&self) -> Result<()> {
