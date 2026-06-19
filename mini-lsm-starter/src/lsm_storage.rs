@@ -151,6 +151,10 @@ fn range_overlap(
     true
 }
 
+fn key_within(user_key: &[u8], table_begin: KeySlice, table_end: KeySlice) -> bool {
+    table_begin.raw_ref() <= user_key && user_key <= table_end.raw_ref()
+}
+
 #[derive(Clone, Debug)]
 pub enum CompactionFilter {
     Prefix(Bytes),
@@ -365,9 +369,8 @@ impl LsmStorageInner {
         let mut sst_iters = Vec::with_capacity(snapshot.l0_sstables.len());
         for table_id in &snapshot.l0_sstables {
             let table = snapshot.sstables[table_id].clone();
-            if range_overlap(
-                Bound::Included(key),
-                Bound::Included(key),
+            if key_within(
+                key,
                 table.first_key().as_key_slice(),
                 table.last_key().as_key_slice(),
             ) {
