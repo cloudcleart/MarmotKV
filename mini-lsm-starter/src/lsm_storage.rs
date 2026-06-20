@@ -369,11 +369,15 @@ impl LsmStorageInner {
         let mut sst_iters = Vec::with_capacity(snapshot.l0_sstables.len());
         for table_id in &snapshot.l0_sstables {
             let table = snapshot.sstables[table_id].clone();
-            if key_within(
+            let may_contain = key_within(
                 key,
                 table.first_key().as_key_slice(),
                 table.last_key().as_key_slice(),
-            ) {
+            ) && table
+                .bloom
+                .as_ref()
+                .is_none_or(|bloom| bloom.may_contain(farmhash::fingerprint32(key)));
+            if may_contain {
                 sst_iters.push(Box::new(SsTableIterator::create_and_seek_to_key(
                     table,
                     KeySlice::from_slice(key),
