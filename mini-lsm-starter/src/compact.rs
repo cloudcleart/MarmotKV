@@ -19,6 +19,7 @@ mod leveled;
 mod simple_leveled;
 mod tiered;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,8 +31,10 @@ pub use simple_leveled::{
 };
 pub use tiered::{TieredCompactionController, TieredCompactionOptions, TieredCompactionTask};
 
+use crate::iterators::StorageIterator;
+use crate::iterators::merge_iterator::MergeIterator;
 use crate::lsm_storage::{LsmStorageInner, LsmStorageState};
-use crate::table::SsTable;
+use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum CompactionTask {
@@ -123,12 +126,134 @@ pub enum CompactionOptions {
 }
 
 impl LsmStorageInner {
-    fn compact(&self, _task: &CompactionTask) -> Result<Vec<Arc<SsTable>>> {
-        unimplemented!()
+    fn compact(&self, task: &CompactionTask) -> Result<Vec<Arc<SsTable>>> {
+        // Build output SSTs from a stable snapshot, but do not hold the
+        // storage state lock while doing the actual merge and file writes.
+        let snapshot = {
+            let state = self.state.read();
+            state.clone()
+        };
+
+        let CompactionTask::ForceFullCompaction {
+            l0_sstables,
+            l1_sstables,
+        } = task
+        else {
+            unimplemented!("automatic compaction is implemented in later tasks")
+        };
+
+        // L0 SST ids are stored from newest to oldest, and the current L1 run
+        // is older than L0. MergeIterator keeps the first iterator's version
+        // when duplicate keys exist, so this order preserves the newest value.
+        let mut iters = Vec::with_capacity(l0_sstables.len() + l1_sstables.len());
+        for sst_id in l0_sstables.iter().chain(l1_sstables.iter()) {
+            let table = snapshot.sstables.get(sst_id).unwrap().clone();
+            iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
+        }
+
+        let mut iter = MergeIterator::create(iters);
+        let mut builder = None;
+        let mut new_sstables = Vec::new();
+
+        while iter.is_valid() {
+            // Full compaction reaches the bottom level for this task, so the
+            // newest tombstone can be dropped instead of being written out.
+            if !iter.value().is_empty() {
+                let builder_inner = builder.get_or_insert_with(|| SsTableBuilder::new(self.options.block_size));
+                builder_inner.add(iter.key(), iter.value());
+
+                // Split the sorted output run into multiple SSTs when it grows
+                // past the configured target size.
+                if builder_inner.estimated_size() >= self.options.target_sst_size {
+                    let sst_id = self.next_sst_id();
+                    let builder_to_build = builder.take().unwrap();
+                    let sst = Arc::new(builder_to_build.build(
+                        sst_id,
+                        Some(self.block_cache.clone()),
+                        self.path_of_sst(sst_id),
+                    )?);
+                    new_sstables.push(sst);
+                }
+            }
+            iter.next()?;
+        }
+
+        // Flush the final partially-filled builder. If every surviving key was
+        // a tombstone, builder stays None and compaction produces no new SST.
+        if let Some(builder) = builder {
+            let sst_id = self.next_sst_id();
+            let sst = Arc::new(builder.build(
+                sst_id,
+                Some(self.block_cache.clone()),
+                self.path_of_sst(sst_id),
+            )?);
+            new_sstables.push(sst);
+        }
+
+        Ok(new_sstables)
     }
 
     pub fn force_full_compaction(&self) -> Result<()> {
-        unimplemented!()
+        // Capture the exact SST ids that participate in this compaction. New
+        // L0 files may appear before the result is published.
+        let snapshot = {
+            let state = self.state.read();
+            state.clone()
+        };
+        let l0_sstables = snapshot.l0_sstables.clone();
+        let l1_sstables = snapshot.levels[0].1.clone();
+        let task = CompactionTask::ForceFullCompaction {
+            l0_sstables: l0_sstables.clone(),
+            l1_sstables: l1_sstables.clone(),
+        };
+
+        let new_sstables = self.compact(&task)?;
+        let mut new_sst_ids = Vec::with_capacity(new_sstables.len());
+
+        {
+            // Publish the new L1 run as one atomic state replacement. The new
+            // SST files already exist on disk before readers can observe them.
+            let _state_lock = self.state_lock.lock();
+            let mut state = self.state.read().as_ref().clone();
+
+            for old_sst_id in l0_sstables.iter().chain(l1_sstables.iter()) {
+                let old_sst = state.sstables.remove(old_sst_id);
+                assert!(old_sst.is_some());
+            }
+
+            for new_sst in new_sstables {
+                new_sst_ids.push(new_sst.sst_id());
+                let old_sst = state.sstables.insert(new_sst.sst_id(), new_sst);
+                assert!(old_sst.is_none());
+            }
+
+            let mut compacted_l0_sstables = l0_sstables.iter().copied().collect::<HashSet<_>>();
+            // Remove only the L0 files compacted by this task, keeping any
+            // newer flushes that arrived while compaction was running.
+            state.l0_sstables = state
+                .l0_sstables
+                .iter()
+                .filter(|sst_id| !compacted_l0_sstables.remove(sst_id))
+                .copied()
+                .collect();
+            assert!(compacted_l0_sstables.is_empty());
+
+            assert_eq!(state.levels.len(), 1);
+            // Task 1 only has one lower level. The old L1 run must still be
+            // exactly the one we compacted; otherwise another compaction raced.
+            assert_eq!(state.levels[0].1, l1_sstables);
+            state.levels[0].1 = new_sst_ids;
+
+            *self.state.write() = Arc::new(state);
+        }
+
+        // Readers hold Arc<SsTable> objects from the old snapshot, so physical
+        // files can be unlinked after the new state is published.
+        for old_sst_id in l0_sstables.iter().chain(l1_sstables.iter()) {
+            std::fs::remove_file(self.path_of_sst(*old_sst_id))?;
+        }
+
+        Ok(())
     }
 
     fn trigger_compaction(&self) -> Result<()> {
