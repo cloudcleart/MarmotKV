@@ -31,7 +31,8 @@ use crate::compact::{
     SimpleLeveledCompactionController, SimpleLeveledCompactionOptions, TieredCompactionController,
 };
 use crate::iterators::{
-    StorageIterator, merge_iterator::MergeIterator, two_merge_iterator::TwoMergeIterator,
+    StorageIterator, concat_iterator::SstConcatIterator, merge_iterator::MergeIterator,
+    two_merge_iterator::TwoMergeIterator,
 };
 use crate::key::KeySlice;
 use crate::lsm_iterator::{FusedIterator, LsmIterator};
@@ -366,26 +367,52 @@ impl LsmStorageInner {
             }
         }
 
-        let mut sst_iters = Vec::with_capacity(snapshot.l0_sstables.len());
-        for table_id in &snapshot.l0_sstables {
-            let table = snapshot.sstables[table_id].clone();
-            let may_contain = key_within(
+        // Point lookup only needs SSTs whose key range and bloom filter may
+        // contain the target key.
+        let keep_table = |table: &SsTable| {
+            key_within(
                 key,
                 table.first_key().as_key_slice(),
                 table.last_key().as_key_slice(),
             ) && table
                 .bloom
                 .as_ref()
-                .is_none_or(|bloom| bloom.may_contain(farmhash::fingerprint32(key)));
-            if may_contain {
-                sst_iters.push(Box::new(SsTableIterator::create_and_seek_to_key(
+                .is_none_or(|bloom| bloom.may_contain(farmhash::fingerprint32(key)))
+        };
+
+        let mut l0_iters = Vec::with_capacity(snapshot.l0_sstables.len());
+        for table_id in &snapshot.l0_sstables {
+            let table = snapshot.sstables[table_id].clone();
+            if keep_table(&table) {
+                l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_key(
                     table,
                     KeySlice::from_slice(key),
                 )?));
             }
         }
 
-        let iter = MergeIterator::create(sst_iters);
+        let l0_iter = MergeIterator::create(l0_iters);
+
+        // Each lower level is a sorted run, so read it with concat instead of
+        // opening every SST as an independent merge input.
+        let mut level_iters = Vec::with_capacity(snapshot.levels.len());
+        for (_, level_sst_ids) in &snapshot.levels {
+            let mut level_ssts = Vec::with_capacity(level_sst_ids.len());
+            for table_id in level_sst_ids {
+                let table = snapshot.sstables[table_id].clone();
+                if keep_table(&table) {
+                    level_ssts.push(table);
+                }
+            }
+            level_iters.push(Box::new(SstConcatIterator::create_and_seek_to_key(
+                level_ssts,
+                KeySlice::from_slice(key),
+            )?));
+        }
+
+        // L0 is newer than all lower levels, and TwoMergeIterator prefers its
+        // first child when the same key appears in both.
+        let iter = TwoMergeIterator::create(l0_iter, MergeIterator::create(level_iters))?;
         if iter.is_valid() && iter.key().raw_ref() == key && !iter.value().is_empty() {
             return Ok(Some(Bytes::copy_from_slice(iter.value())));
         }
@@ -570,8 +597,49 @@ impl LsmStorageInner {
             sst_iters.push(Box::new(iter));
         }
 
-        let sst_iter = MergeIterator::create(sst_iters);
-        let iter = TwoMergeIterator::create(memtable_iter, sst_iter)?;
+        let l0_iter = MergeIterator::create(sst_iters);
+
+        // Lower-level SSTs are sorted and non-overlapping within each level.
+        // Build one concat iterator per level, then merge levels together.
+        let mut level_iters = Vec::with_capacity(snapshot.levels.len());
+        for (_, level_sst_ids) in &snapshot.levels {
+            let mut level_ssts = Vec::with_capacity(level_sst_ids.len());
+            for table_id in level_sst_ids {
+                let table = snapshot.sstables[table_id].clone();
+                if range_overlap(
+                    lower,
+                    upper,
+                    table.first_key().as_key_slice(),
+                    table.last_key().as_key_slice(),
+                ) {
+                    level_ssts.push(table);
+                }
+            }
+
+            let level_iter = match lower {
+                Bound::Included(key) => SstConcatIterator::create_and_seek_to_key(
+                    level_ssts,
+                    KeySlice::from_slice(key),
+                )?,
+                Bound::Excluded(key) => {
+                    let mut iter = SstConcatIterator::create_and_seek_to_key(
+                        level_ssts,
+                        KeySlice::from_slice(key),
+                    )?;
+                    if iter.is_valid() && iter.key().raw_ref() == key {
+                        iter.next()?;
+                    }
+                    iter
+                }
+                Bound::Unbounded => SstConcatIterator::create_and_seek_to_first(level_ssts)?,
+            };
+            level_iters.push(Box::new(level_iter));
+        }
+
+        // Merge in age order: memtables first, then overlapping L0 files, then
+        // older lower-level sorted runs.
+        let l0_memtable_iter = TwoMergeIterator::create(memtable_iter, l0_iter)?;
+        let iter = TwoMergeIterator::create(l0_memtable_iter, MergeIterator::create(level_iters))?;
         Ok(FusedIterator::new(LsmIterator::new(
             iter,
             map_bound(upper),

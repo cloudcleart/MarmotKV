@@ -32,7 +32,9 @@ pub use simple_leveled::{
 pub use tiered::{TieredCompactionController, TieredCompactionOptions, TieredCompactionTask};
 
 use crate::iterators::StorageIterator;
+use crate::iterators::concat_iterator::SstConcatIterator;
 use crate::iterators::merge_iterator::MergeIterator;
+use crate::iterators::two_merge_iterator::TwoMergeIterator;
 use crate::lsm_storage::{LsmStorageInner, LsmStorageState};
 use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
 
@@ -142,16 +144,25 @@ impl LsmStorageInner {
             unimplemented!("automatic compaction is implemented in later tasks")
         };
 
-        // L0 SST ids are stored from newest to oldest, and the current L1 run
-        // is older than L0. MergeIterator keeps the first iterator's version
-        // when duplicate keys exist, so this order preserves the newest value.
-        let mut iters = Vec::with_capacity(l0_sstables.len() + l1_sstables.len());
-        for sst_id in l0_sstables.iter().chain(l1_sstables.iter()) {
+        // L0 files can overlap, so they still need a merge iterator. The L1
+        // files form one sorted, non-overlapping run, so concat reads them
+        // sequentially and keeps only one SST iterator active.
+        let mut l0_iters = Vec::with_capacity(l0_sstables.len());
+        for sst_id in l0_sstables {
             let table = snapshot.sstables.get(sst_id).unwrap().clone();
-            iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
+            l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
+        }
+        let mut l1_ssts = Vec::with_capacity(l1_sstables.len());
+        for sst_id in l1_sstables {
+            l1_ssts.push(snapshot.sstables.get(sst_id).unwrap().clone());
         }
 
-        let mut iter = MergeIterator::create(iters);
+        // L0 is newer than L1, and TwoMergeIterator prefers the first iterator
+        // on duplicate keys, so newer L0 entries shadow older L1 entries.
+        let mut iter = TwoMergeIterator::create(
+            MergeIterator::create(l0_iters),
+            SstConcatIterator::create_and_seek_to_first(l1_ssts)?,
+        )?;
         let mut builder = None;
         let mut new_sstables = Vec::new();
 

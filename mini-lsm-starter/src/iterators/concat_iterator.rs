@@ -32,6 +32,8 @@ pub struct SstConcatIterator {
 
 impl SstConcatIterator {
     fn check_sst_valid(sstables: &[Arc<SsTable>]) {
+        // ConcatIterator is only correct for a sorted run: each SST is valid
+        // on its own, and adjacent SST key ranges must not overlap.
         for sst in sstables {
             assert!(sst.first_key() <= sst.last_key());
         }
@@ -93,6 +95,8 @@ impl SstConcatIterator {
     }
 
     fn move_until_valid(&mut self) -> Result<()> {
+        // When the current SST is exhausted, open the next SST on demand. This
+        // is the main difference from merging many SsTableIterator instances.
         while self.current.as_ref().is_some_and(|iter| !iter.is_valid()) {
             if self.next_sst_idx >= self.sstables.len() {
                 self.current = None;
