@@ -61,9 +61,11 @@ impl BlockBuilder {
     pub fn add(&mut self, key: KeySlice, value: &[u8]) -> bool {
         assert!(!key.is_empty(), "key must not be empty");
 
-        let entry_size = key.len() + value.len() + SIZEOF_U16 * 3;
+        let overlap = compute_overlap(self.first_key.as_key_slice(), key);
+        let key_suffix_len = key.len() - overlap;
+        let entry_size = key_suffix_len + value.len() + SIZEOF_U16 * 3;
         // Always accept the first entry, even if it alone exceeds the target block size.
-        if !self.is_empty() && self.estimated_size() + entry_size > self.block_size {
+        if !self.is_empty() && self.estimated_size() + entry_size + SIZEOF_U16 > self.block_size {
             return false;
         }
 
@@ -71,9 +73,8 @@ impl BlockBuilder {
         self.offsets.push(self.data.len() as u16);
 
         // Entry layout: overlap length | key suffix length | key suffix | value length | value.
-        let overlap = compute_overlap(self.first_key.as_key_slice(), key);
         self.data.put_u16(overlap as u16);
-        self.data.put_u16((key.len() - overlap) as u16);
+        self.data.put_u16(key_suffix_len as u16);
         self.data.put_slice(&key.raw_ref()[overlap..]);
         self.data.put_u16(value.len() as u16);
         self.data.put_slice(value);
