@@ -159,7 +159,8 @@ impl LsmStorageInner {
             // Full compaction reaches the bottom level for this task, so the
             // newest tombstone can be dropped instead of being written out.
             if !iter.value().is_empty() {
-                let builder_inner = builder.get_or_insert_with(|| SsTableBuilder::new(self.options.block_size));
+                let builder_inner =
+                    builder.get_or_insert_with(|| SsTableBuilder::new(self.options.block_size));
                 builder_inner.add(iter.key(), iter.value());
 
                 // Split the sorted output run into multiple SSTs when it grows
