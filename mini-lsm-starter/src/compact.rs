@@ -252,7 +252,20 @@ impl LsmStorageInner {
                     self.compact_generate_sst_from_iter(iter, task.compact_to_bottom_level())
                 }
             }
-            _ => unimplemented!("tiered/leveled compaction is implemented in later chapters"),
+            CompactionTask::Tiered(tiered_task) => {
+                // Each tier is a single sorted, non-overlapping run, so it
+                // becomes one concat iterator. Tiers are listed newest-first, so
+                // feeding them to the merge iterator in order lets newer entries
+                // shadow older ones.
+                let mut tier_iters = Vec::with_capacity(tiered_task.tiers.len());
+                for (_tier_id, sst_ids) in &tiered_task.tiers {
+                    let ssts = Self::collect_ssts(&snapshot, sst_ids);
+                    tier_iters.push(Box::new(SstConcatIterator::create_and_seek_to_first(ssts)?));
+                }
+                let iter = MergeIterator::create(tier_iters);
+                self.compact_generate_sst_from_iter(iter, task.compact_to_bottom_level())
+            }
+            _ => unimplemented!("leveled compaction is implemented in later chapters"),
         }
     }
 

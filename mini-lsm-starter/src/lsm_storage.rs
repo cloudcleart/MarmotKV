@@ -532,7 +532,14 @@ impl LsmStorageInner {
             .pop()
             .expect("immutable memtable disappeared before flush finished");
         assert_eq!(flushed_memtable.id(), sst_id);
-        snapshot.l0_sstables.insert(0, sst_id);
+        if self.compaction_controller.flush_to_l0() {
+            // Leveled / simple / no-compaction: the flush lands in L0.
+            snapshot.l0_sstables.insert(0, sst_id);
+        } else {
+            // Tiered compaction has no L0; the flush becomes a brand new tier
+            // at the front (newest) of the levels list.
+            snapshot.levels.insert(0, (sst_id, vec![sst_id]));
+        }
         let old_sst = snapshot.sstables.insert(sst_id, sst);
         assert!(old_sst.is_none());
         *guard = Arc::new(snapshot);
