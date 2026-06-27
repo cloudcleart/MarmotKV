@@ -229,10 +229,8 @@ impl LsmStorageInner {
                     // Li -> L(i+1): both levels are sorted, non-overlapping runs,
                     // so each becomes a single concat iterator (fewest active SST
                     // iterators). Upper is newer, so it goes first.
-                    let upper_ssts =
-                        Self::collect_ssts(&snapshot, &simple_task.upper_level_sst_ids);
-                    let lower_ssts =
-                        Self::collect_ssts(&snapshot, &simple_task.lower_level_sst_ids);
+                    let upper_ssts = Self::collect_ssts(&snapshot, &simple_task.upper_level_sst_ids);
+                    let lower_ssts = Self::collect_ssts(&snapshot, &simple_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
                         SstConcatIterator::create_and_seek_to_first(upper_ssts)?,
                         SstConcatIterator::create_and_seek_to_first(lower_ssts)?,
@@ -241,12 +239,10 @@ impl LsmStorageInner {
                 } else {
                     // L0 -> L1: L0 SSTs overlap, so each needs its own iterator
                     // under a merge iterator; L1 is one concat run.
-                    let mut l0_iters =
-                        Vec::with_capacity(simple_task.upper_level_sst_ids.len());
+                    let mut l0_iters = Vec::with_capacity(simple_task.upper_level_sst_ids.len());
                     for sst_id in &simple_task.upper_level_sst_ids {
                         let table = snapshot.sstables.get(sst_id).unwrap().clone();
-                        l0_iters
-                            .push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
+                        l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
                     }
                     let l1_ssts = Self::collect_ssts(&snapshot, &simple_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
