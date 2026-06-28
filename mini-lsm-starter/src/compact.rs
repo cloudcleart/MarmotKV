@@ -229,8 +229,10 @@ impl LsmStorageInner {
                     // Li -> L(i+1): both levels are sorted, non-overlapping runs,
                     // so each becomes a single concat iterator (fewest active SST
                     // iterators). Upper is newer, so it goes first.
-                    let upper_ssts = Self::collect_ssts(&snapshot, &simple_task.upper_level_sst_ids);
-                    let lower_ssts = Self::collect_ssts(&snapshot, &simple_task.lower_level_sst_ids);
+                    let upper_ssts =
+                        Self::collect_ssts(&snapshot, &simple_task.upper_level_sst_ids);
+                    let lower_ssts =
+                        Self::collect_ssts(&snapshot, &simple_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
                         SstConcatIterator::create_and_seek_to_first(upper_ssts)?,
                         SstConcatIterator::create_and_seek_to_first(lower_ssts)?,
