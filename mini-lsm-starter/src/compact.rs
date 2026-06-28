@@ -267,7 +267,34 @@ impl LsmStorageInner {
                 let iter = MergeIterator::create(tier_iters);
                 self.compact_generate_sst_from_iter(iter, task.compact_to_bottom_level())
             }
-            _ => unimplemented!("leveled compaction is implemented in later chapters"),
+            CompactionTask::Leveled(leveled_task) => {
+                if leveled_task.upper_level.is_some() {
+                    // Li -> L(i+1): both levels are sorted, non-overlapping runs, so each
+                    // becomes a single concat iterator. Upper is newer, so it goes first.
+                    let upper_ssts = Self::collect_ssts(&snapshot, &leveled_task.upper_level_sst_ids);
+                    let lower_ssts = Self::collect_ssts(&snapshot, &leveled_task.lower_level_sst_ids);
+                    let iter = TwoMergeIterator::create(
+                        SstConcatIterator::create_and_seek_to_first(upper_ssts)?,
+                        SstConcatIterator::create_and_seek_to_first(lower_ssts)?,
+                    )?;
+                    self.compact_generate_sst_from_iter(iter, task.compact_to_bottom_level())
+                } else {
+                    // L0 -> base level: L0 SSTs overlap, so each needs its own iterator
+                    // under a merge iterator; the lower level is one concat run.
+                    let mut l0_iters = Vec::with_capacity(leveled_task.upper_level_sst_ids.len());
+                    for sst_id in &leveled_task.upper_level_sst_ids {
+                        let table = snapshot.sstables.get(sst_id).unwrap().clone();
+                        l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
+                    }
+                    let lower_ssts =
+                        Self::collect_ssts(&snapshot, &leveled_task.lower_level_sst_ids);
+                    let iter = TwoMergeIterator::create(
+                        MergeIterator::create(l0_iters),
+                        SstConcatIterator::create_and_seek_to_first(lower_ssts)?,
+                    )?;
+                    self.compact_generate_sst_from_iter(iter, task.compact_to_bottom_level())
+                }
+            }
         }
     }
 
