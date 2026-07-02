@@ -16,12 +16,13 @@
 #![allow(dead_code)] // TODO(you): remove this lint after implementing this mod
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bytes::Bytes;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
@@ -36,10 +37,10 @@ use crate::iterators::{
 };
 use crate::key::KeySlice;
 use crate::lsm_iterator::{FusedIterator, LsmIterator};
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, ManifestRecord};
 use crate::mem_table::{MemTable, map_bound};
 use crate::mvcc::LsmMvccInner;
-use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
+use crate::table::{FileObject, SsTable, SsTableBuilder, SsTableIterator};
 
 pub type BlockCache = moka::sync::Cache<(usize, usize), Arc<Block>>;
 
@@ -182,7 +183,11 @@ impl Drop for MiniLsm {
 }
 
 impl MiniLsm {
+    /// Gracefully shut down the engine: stop the background threads and, when
+    /// WAL is disabled, persist every in-memory write before returning.
     pub fn close(&self) -> Result<()> {
+        // Signal both background threads to exit, then wait for them to finish
+        // so no flush/compaction runs concurrently with the shutdown below.
         self.compaction_notifier.send(()).ok();
         self.flush_notifier.send(()).ok();
 
@@ -197,11 +202,18 @@ impl MiniLsm {
                 .map_err(|_| anyhow::anyhow!("flush thread panicked"))?;
         }
 
+        // Without a WAL, memtables only live in memory, so they must be flushed
+        // to SSTs on close or their data would be lost. (WAL recovery is added
+        // in the next chapter; that path can skip this flush.)
         if !self.inner.options.enable_wal {
+            // Freeze the active memtable so it joins the immutable list and gets
+            // flushed by the loop below. Skip if it is empty (nothing to flush).
             if !self.inner.state.read().memtable.is_empty() {
                 self.inner
                     .force_freeze_memtable(&self.inner.state_lock.lock())?;
             }
+            // Flush immutable memtables one by one until none remain; each flush
+            // writes an SST, records it in the manifest, and fsyncs the dir.
             while !self.inner.state.read().imm_memtables.is_empty() {
                 self.inner.force_flush_next_imm_memtable()?;
             }
@@ -309,7 +321,10 @@ impl LsmStorageInner {
     pub(crate) fn open(path: impl AsRef<Path>, options: LsmStorageOptions) -> Result<Self> {
         let path = path.as_ref();
         std::fs::create_dir_all(path)?;
-        let state = LsmStorageState::create(&options);
+        let mut state = LsmStorageState::create(&options);
+        let block_cache = Arc::new(BlockCache::new(1024));
+        // SST ids start at 1; recovery bumps this past every id seen on disk.
+        let mut next_sst_id = 1;
 
         let compaction_controller = match &options.compaction_options {
             CompactionOptions::Leveled(options) => {
@@ -324,18 +339,97 @@ impl LsmStorageInner {
             CompactionOptions::NoCompaction => CompactionController::NoCompaction,
         };
 
+        // The manifest records every flush/compaction so the LSM state can be
+        // rebuilt on restart.
+        let manifest_path = path.join("MANIFEST");
+        let manifest = if !manifest_path.exists() {
+            // Fresh database: start an empty manifest.
+            Manifest::create(&manifest_path).context("failed to create manifest")?
+        } else {
+            // Existing database: replay the manifest to rebuild the LSM state.
+            let (manifest, records) = Manifest::recover(&manifest_path)?;
+            for record in records {
+                match record {
+                    ManifestRecord::Flush(sst_id) => {
+                        // A flushed memtable became an SST. It lands in L0 for
+                        // leveled/simple/no-compaction, or as a new tier otherwise.
+                        if compaction_controller.flush_to_l0() {
+                            state.l0_sstables.insert(0, sst_id);
+                        } else {
+                            state.levels.insert(0, (sst_id, vec![sst_id]));
+                        }
+                        next_sst_id = next_sst_id.max(sst_id);
+                    }
+                    ManifestRecord::Compaction(task, output) => {
+                        // Re-apply the compaction's effect on the level layout.
+                        // `in_recovery = true`: the SSTs aren't open yet, so the
+                        // controller must not look at their first keys here.
+                        let (new_state, _) = compaction_controller
+                            .apply_compaction_result(&state, &task, &output, true);
+                        state = new_state;
+                        next_sst_id = next_sst_id.max(output.iter().max().copied().unwrap_or_default());
+                    }
+                    ManifestRecord::NewMemtable(id) => {
+                        next_sst_id = next_sst_id.max(id);
+                    }
+                }
+            }
+
+            // Now that the id lists are rebuilt, open every referenced SST.
+            for sst_id in state
+                .l0_sstables
+                .iter()
+                .chain(state.levels.iter().flat_map(|(_, ids)| ids))
+            {
+                let sst_id = *sst_id;
+                let sst = SsTable::open(
+                    sst_id,
+                    Some(block_cache.clone()),
+                    FileObject::open(&Self::path_of_sst_static(path, sst_id))
+                        .with_context(|| format!("failed to open SST {sst_id}"))?,
+                )?;
+                state.sstables.insert(sst_id, Arc::new(sst));
+            }
+
+            // The next memtable uses the id right after the largest recovered id.
+            next_sst_id += 1;
+
+            // Leveled compaction keeps each level sorted by first key, but during
+            // replay we could not read first keys. With all SSTs now open, sort.
+            if let CompactionController::Leveled(_) = &compaction_controller {
+                for (_, ssts) in &mut state.levels {
+                    ssts.sort_by(|x, y| {
+                        state
+                            .sstables
+                            .get(x)
+                            .unwrap()
+                            .first_key()
+                            .cmp(state.sstables.get(y).unwrap().first_key())
+                    });
+                }
+            }
+
+            // Start a fresh, empty memtable for incoming writes.
+            state.memtable = Arc::new(MemTable::create(next_sst_id));
+            next_sst_id += 1;
+            manifest
+        };
+
         let storage = Self {
             state: Arc::new(RwLock::new(Arc::new(state))),
             state_lock: Mutex::new(()),
             path: path.to_path_buf(),
-            block_cache: Arc::new(BlockCache::new(1024)),
-            next_sst_id: AtomicUsize::new(1),
+            block_cache,
+            next_sst_id: AtomicUsize::new(next_sst_id),
             compaction_controller,
-            manifest: None,
+            manifest: Some(manifest),
             options: options.into(),
             mvcc: None,
             compaction_filters: Arc::new(Mutex::new(Vec::new())),
         };
+
+        // Persist the directory entry for the manifest (and any new memtable).
+        storage.sync_dir()?;
 
         Ok(storage)
     }
@@ -478,7 +572,10 @@ impl LsmStorageInner {
     }
 
     pub(super) fn sync_dir(&self) -> Result<()> {
-        unimplemented!()
+        // fsync the directory itself so that newly created (or removed) SST and
+        // manifest entries survive a power loss, not just the file contents.
+        File::open(&self.path)?.sync_all()?;
+        Ok(())
     }
 
     /// Force freeze the current memtable to an immutable memtable
@@ -499,7 +596,7 @@ impl LsmStorageInner {
     pub fn force_flush_next_imm_memtable(&self) -> Result<()> {
         // Serialize flush/freeze state changes so two flushers cannot pick the
         // same immutable memtable or publish SSTs in the wrong order.
-        let _state_lock = self.state_lock.lock();
+        let state_lock = self.state_lock.lock();
 
         // Immutable memtables are stored from newest to oldest, so the last one
         // is the earliest memtable and should be flushed first.
@@ -543,6 +640,16 @@ impl LsmStorageInner {
         let old_sst = snapshot.sstables.insert(sst_id, sst);
         assert!(old_sst.is_none());
         *guard = Arc::new(snapshot);
+        // Release the state write lock before touching the disk again.
+        drop(guard);
+
+        // The SST file is already durable; make sure its directory entry is too,
+        // then record the flush in the manifest and fsync the manifest.
+        self.sync_dir()?;
+        self.manifest
+            .as_ref()
+            .unwrap()
+            .add_record(&state_lock, ManifestRecord::Flush(sst_id))?;
 
         Ok(())
     }

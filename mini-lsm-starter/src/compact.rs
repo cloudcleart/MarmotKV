@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 pub use leveled::{LeveledCompactionController, LeveledCompactionOptions, LeveledCompactionTask};
+use parking_lot::MutexGuard;
 use serde::{Deserialize, Serialize};
 pub use simple_leveled::{
     SimpleLeveledCompactionController, SimpleLeveledCompactionOptions, SimpleLeveledCompactionTask,
@@ -37,6 +38,7 @@ use crate::iterators::merge_iterator::MergeIterator;
 use crate::iterators::two_merge_iterator::TwoMergeIterator;
 use crate::key::KeySlice;
 use crate::lsm_storage::{LsmStorageInner, LsmStorageState};
+use crate::manifest::ManifestRecord;
 use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -298,6 +300,23 @@ impl LsmStorageInner {
         }
     }
 
+    /// Durably record a finished compaction. The new SST files must already be
+    /// on disk; this fsyncs their directory entries before appending the
+    /// `Compaction` record so the manifest never references a missing file.
+    fn record_compaction(
+        &self,
+        state_lock: &MutexGuard<()>,
+        task: CompactionTask,
+        output: Vec<usize>,
+    ) -> Result<()> {
+        self.sync_dir()?;
+        self.manifest
+            .as_ref()
+            .unwrap()
+            .add_record(state_lock, ManifestRecord::Compaction(task, output))?;
+        Ok(())
+    }
+
     pub fn force_full_compaction(&self) -> Result<()> {
         // Capture the exact SST ids that participate in this compaction. New
         // L0 files may appear before the result is published.
@@ -318,7 +337,7 @@ impl LsmStorageInner {
         {
             // Publish the new L1 run as one atomic state replacement. The new
             // SST files already exist on disk before readers can observe them.
-            let _state_lock = self.state_lock.lock();
+            let state_lock = self.state_lock.lock();
             let mut state = self.state.read().as_ref().clone();
 
             for old_sst_id in l0_sstables.iter().chain(l1_sstables.iter()) {
@@ -347,9 +366,11 @@ impl LsmStorageInner {
             // Task 1 only has one lower level. The old L1 run must still be
             // exactly the one we compacted; otherwise another compaction raced.
             assert_eq!(state.levels[0].1, l1_sstables);
-            state.levels[0].1 = new_sst_ids;
+            state.levels[0].1 = new_sst_ids.clone();
 
             *self.state.write() = Arc::new(state);
+
+            self.record_compaction(&state_lock, task, new_sst_ids)?;
         }
 
         // Readers hold Arc<SsTable> objects from the old snapshot, so physical
@@ -386,7 +407,7 @@ impl LsmStorageInner {
         let ssts_to_remove = {
             // Re-read the latest state under the lock: an L0 flush may have
             // landed while we were compacting, so we must not clobber it.
-            let _state_lock = self.state_lock.lock();
+            let state_lock = self.state_lock.lock();
             let mut snapshot = self.state.read().as_ref().clone();
 
             // Register the freshly built SSTs in the table map.
@@ -413,6 +434,9 @@ impl LsmStorageInner {
 
             // Publish the new state atomically.
             *self.state.write() = Arc::new(new_state);
+
+            self.record_compaction(&state_lock, task, output)?;
+
             ssts_to_remove
         };
 
