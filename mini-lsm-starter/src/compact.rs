@@ -273,8 +273,10 @@ impl LsmStorageInner {
                 if leveled_task.upper_level.is_some() {
                     // Li -> L(i+1): both levels are sorted, non-overlapping runs, so each
                     // becomes a single concat iterator. Upper is newer, so it goes first.
-                    let upper_ssts = Self::collect_ssts(&snapshot, &leveled_task.upper_level_sst_ids);
-                    let lower_ssts = Self::collect_ssts(&snapshot, &leveled_task.lower_level_sst_ids);
+                    let upper_ssts =
+                        Self::collect_ssts(&snapshot, &leveled_task.upper_level_sst_ids);
+                    let lower_ssts =
+                        Self::collect_ssts(&snapshot, &leveled_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
                         SstConcatIterator::create_and_seek_to_first(upper_ssts)?,
                         SstConcatIterator::create_and_seek_to_first(lower_ssts)?,

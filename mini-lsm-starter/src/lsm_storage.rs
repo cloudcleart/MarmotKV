@@ -367,7 +367,8 @@ impl LsmStorageInner {
                         let (new_state, _) = compaction_controller
                             .apply_compaction_result(&state, &task, &output, true);
                         state = new_state;
-                        next_sst_id = next_sst_id.max(output.iter().max().copied().unwrap_or_default());
+                        next_sst_id =
+                            next_sst_id.max(output.iter().max().copied().unwrap_or_default());
                     }
                     ManifestRecord::NewMemtable(id) => {
                         next_sst_id = next_sst_id.max(id);
