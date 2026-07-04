@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#![allow(unused_variables)] // TODO(you): remove this lint after implementing this mod
 #![allow(dead_code)] // TODO(you): remove this lint after implementing this mod
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
@@ -217,6 +216,9 @@ impl MiniLsm {
             while !self.inner.state.read().imm_memtables.is_empty() {
                 self.inner.force_flush_next_imm_memtable()?;
             }
+        } else {
+            self.inner.sync()?;
+            self.inner.sync_dir()?;
         }
 
         Ok(())
@@ -343,14 +345,24 @@ impl LsmStorageInner {
         // rebuilt on restart.
         let manifest_path = path.join("MANIFEST");
         let manifest = if !manifest_path.exists() {
+            if options.enable_wal {
+                state.memtable = Arc::new(MemTable::create_with_wal(
+                    state.memtable.id(),
+                    Self::path_of_wal_static(path, state.memtable.id()),
+                )?);
+            }
             // Fresh database: start an empty manifest.
-            Manifest::create(&manifest_path).context("failed to create manifest")?
+            let manifest = Manifest::create(&manifest_path).context("failed to create manifest")?;
+            manifest.add_record_when_init(ManifestRecord::NewMemtable(state.memtable.id()))?;
+            manifest
         } else {
             // Existing database: replay the manifest to rebuild the LSM state.
             let (manifest, records) = Manifest::recover(&manifest_path)?;
+            let mut memtables = BTreeSet::new();
             for record in records {
                 match record {
                     ManifestRecord::Flush(sst_id) => {
+                        memtables.remove(&sst_id);
                         // A flushed memtable became an SST. It lands in L0 for
                         // leveled/simple/no-compaction, or as a new tier otherwise.
                         if compaction_controller.flush_to_l0() {
@@ -372,6 +384,7 @@ impl LsmStorageInner {
                     }
                     ManifestRecord::NewMemtable(id) => {
                         next_sst_id = next_sst_id.max(id);
+                        memtables.insert(id);
                     }
                 }
             }
@@ -410,8 +423,23 @@ impl LsmStorageInner {
                 }
             }
 
-            // Start a fresh, empty memtable for incoming writes.
-            state.memtable = Arc::new(MemTable::create(next_sst_id));
+            if options.enable_wal {
+                for id in memtables {
+                    let memtable =
+                        MemTable::recover_from_wal(id, Self::path_of_wal_static(path, id))?;
+                    if !memtable.is_empty() {
+                        state.imm_memtables.insert(0, Arc::new(memtable));
+                    }
+                }
+                state.memtable = Arc::new(MemTable::create_with_wal(
+                    next_sst_id,
+                    Self::path_of_wal_static(path, next_sst_id),
+                )?);
+            } else {
+                // Start a fresh, empty memtable for incoming writes.
+                state.memtable = Arc::new(MemTable::create(next_sst_id));
+            }
+            manifest.add_record_when_init(ManifestRecord::NewMemtable(state.memtable.id()))?;
             next_sst_id += 1;
             manifest
         };
@@ -436,7 +464,7 @@ impl LsmStorageInner {
     }
 
     pub fn sync(&self) -> Result<()> {
-        unimplemented!()
+        self.state.read().memtable.sync_wal()
     }
 
     pub fn add_compaction_filter(&self, compaction_filter: CompactionFilter) {
@@ -580,16 +608,33 @@ impl LsmStorageInner {
     }
 
     /// Force freeze the current memtable to an immutable memtable
-    pub fn force_freeze_memtable(&self, _state_lock_observer: &MutexGuard<'_, ()>) -> Result<()> {
-        let new_memtable = Arc::new(MemTable::create(self.next_sst_id()));
+    pub fn force_freeze_memtable(&self, state_lock_observer: &MutexGuard<'_, ()>) -> Result<()> {
+        let memtable_id = self.next_sst_id();
+        let new_memtable = if self.options.enable_wal {
+            Arc::new(MemTable::create_with_wal(
+                memtable_id,
+                self.path_of_wal(memtable_id),
+            )?)
+        } else {
+            Arc::new(MemTable::create(memtable_id))
+        };
 
         let mut guard = self.state.write();
         // Build a new state snapshot and atomically replace the current one.
         let mut snapshot = guard.as_ref().clone();
         let old_memtable = std::mem::replace(&mut snapshot.memtable, new_memtable);
         // Immutable memtables are stored from newest to oldest.
-        snapshot.imm_memtables.insert(0, old_memtable);
+        snapshot.imm_memtables.insert(0, old_memtable.clone());
         *guard = Arc::new(snapshot);
+        drop(guard);
+
+        old_memtable.sync_wal()?;
+        self.manifest.as_ref().unwrap().add_record(
+            state_lock_observer,
+            ManifestRecord::NewMemtable(memtable_id),
+        )?;
+        self.sync_dir()?;
+
         Ok(())
     }
 
@@ -643,6 +688,10 @@ impl LsmStorageInner {
         *guard = Arc::new(snapshot);
         // Release the state write lock before touching the disk again.
         drop(guard);
+
+        if self.options.enable_wal {
+            std::fs::remove_file(self.path_of_wal(sst_id))?;
+        }
 
         // The SST file is already durable; make sure its directory entry is too,
         // then record the flush in the manifest and fsync the manifest.
