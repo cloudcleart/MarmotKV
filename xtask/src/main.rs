@@ -157,7 +157,18 @@ fn copy_test_case(test: CopyTestAction) -> Result<()> {
     let test_filename = format!("week{}_day{}.rs", test.week, test.day);
     let src = format!("{}/{}", src_dir, test_filename);
     let target = format!("{}/{}", target_dir, test_filename);
-    cmd!("cp", src, target).run()?;
+    if Path::new(&src).exists() {
+        cmd!("cp", src, target).run()?;
+    } else {
+        println!(
+            "{}",
+            style(format!(
+                "no test file found for week {} day {}, skipping",
+                test.week, test.day
+            ))
+            .yellow()
+        );
+    }
     let test_filename = "harness.rs";
     let src = format!("{}/{}", src_dir, test_filename);
     let target = format!("{}/{}", target_dir, test_filename);
@@ -174,6 +185,7 @@ fn copy_test_case(test: CopyTestAction) -> Result<()> {
             test_file.push(mod_name.to_string());
         }
     }
+    test_file.sort();
     let mut tests_mod = String::new();
     writeln!(tests_mod, "//! DO NOT MODIFY -- Mini-LSM tests modules")?;
     writeln!(
