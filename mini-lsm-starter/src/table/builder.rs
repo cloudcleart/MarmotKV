@@ -89,6 +89,7 @@ impl SsTableBuilder {
     fn finish_block(&mut self) {
         let builder = std::mem::replace(&mut self.builder, BlockBuilder::new(self.block_size));
         let encoded_block = builder.build().encode();
+        let checksum = crc32fast::hash(&encoded_block);
         // The block offset is its starting position in the SST data section.
         self.meta.push(BlockMeta {
             offset: self.data.len(),
@@ -96,6 +97,7 @@ impl SsTableBuilder {
             last_key: KeyBytes::from_bytes(std::mem::take(&mut self.last_key).into()),
         });
         self.data.extend(encoded_block);
+        self.data.put_u32(checksum);
     }
 
     /// Builds the SSTable and writes it to the given path. Use the `FileObject` structure to manipulate the disk objects.

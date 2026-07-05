@@ -17,7 +17,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
+use bytes::{Buf, BufMut};
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
@@ -60,12 +61,22 @@ impl Manifest {
             .context("failed to recover manifest")?;
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)?;
-        // The manifest is just back-to-back JSON values with no length prefix;
-        // serde_json's streaming deserializer locates each record boundary.
-        let stream = serde_json::Deserializer::from_slice(&buf).into_iter::<ManifestRecord>();
+        let mut cursor = buf.as_slice();
         let mut records = Vec::new();
-        for record in stream {
-            records.push(record?);
+        while cursor.has_remaining() {
+            ensure!(cursor.remaining() >= 8, "malformed manifest record length");
+            let len = cursor.get_u64() as usize;
+            ensure!(
+                cursor.remaining() >= len + 4,
+                "malformed manifest record payload"
+            );
+            let record = &cursor[..len];
+            cursor.advance(len);
+            let checksum = cursor.get_u32();
+            if checksum != crc32fast::hash(record) {
+                bail!("manifest record checksum mismatched");
+            }
+            records.push(serde_json::from_slice(record)?);
         }
         Ok((
             Self {
@@ -89,7 +100,11 @@ impl Manifest {
     /// durable before we report success to the caller.
     pub fn add_record_when_init(&self, record: ManifestRecord) -> Result<()> {
         let mut file = self.file.lock();
-        let buf = serde_json::to_vec(&record)?;
+        let record = serde_json::to_vec(&record)?;
+        let mut buf = Vec::with_capacity(8 + record.len() + 4);
+        buf.put_u64(record.len() as u64);
+        buf.put_slice(&record);
+        buf.put_u32(crc32fast::hash(&record));
         file.write_all(&buf)?;
         file.sync_all()?;
         Ok(())

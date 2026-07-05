@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use bytes::{Buf, BufMut, Bytes};
 use crossbeam_skiplist::SkipMap;
 use parking_lot::Mutex;
@@ -50,14 +50,29 @@ impl Wal {
 
         let mut cursor = buf.as_slice();
         while cursor.has_remaining() {
+            let record_start = buf.len() - cursor.len();
+            ensure!(cursor.remaining() >= 2, "malformed WAL record key length");
             let key_len = cursor.get_u16() as usize;
+            ensure!(
+                cursor.remaining() >= key_len + 2,
+                "malformed WAL record key"
+            );
             let key = Bytes::copy_from_slice(&cursor[..key_len]);
             cursor.advance(key_len);
 
             let value_len = cursor.get_u16() as usize;
+            ensure!(
+                cursor.remaining() >= value_len + 4,
+                "malformed WAL record value"
+            );
             let value = Bytes::copy_from_slice(&cursor[..value_len]);
             cursor.advance(value_len);
 
+            let payload_end = buf.len() - cursor.len();
+            let checksum = cursor.get_u32();
+            if checksum != crc32fast::hash(&buf[record_start..payload_end]) {
+                bail!("WAL record checksum mismatched");
+            }
             skiplist.insert(key, value);
         }
 
@@ -68,11 +83,13 @@ impl Wal {
 
     pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
         let mut file = self.file.lock();
-        let mut buf = Vec::with_capacity(std::mem::size_of::<u16>() * 2 + key.len() + value.len());
+        let mut buf =
+            Vec::with_capacity(std::mem::size_of::<u16>() * 2 + key.len() + value.len() + 4);
         buf.put_u16(key.len() as u16);
         buf.put_slice(key);
         buf.put_u16(value.len() as u16);
         buf.put_slice(value);
+        buf.put_u32(crc32fast::hash(&buf));
         file.write_all(&buf)?;
         Ok(())
     }

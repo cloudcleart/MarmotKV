@@ -23,7 +23,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail, ensure};
 pub use builder::SsTableBuilder;
 use bytes::{Buf, BufMut};
 pub use iterator::SsTableIterator;
@@ -49,7 +49,7 @@ impl BlockMeta {
     /// You may add extra fields to the buffer,
     /// in order to help keep track of `first_key` when decoding from the same buffer in the future.
     pub fn encode_block_meta(block_meta: &[BlockMeta], buf: &mut Vec<u8>) {
-        let mut estimated_size = 0;
+        let mut estimated_size = std::mem::size_of::<u32>(); // number of blocks
         for meta in block_meta {
             estimated_size += std::mem::size_of::<u32>(); // block offset
             estimated_size += std::mem::size_of::<u16>(); // first key length
@@ -57,10 +57,12 @@ impl BlockMeta {
             estimated_size += std::mem::size_of::<u16>(); // last key length
             estimated_size += meta.last_key.len();
         }
+        estimated_size += std::mem::size_of::<u32>(); // checksum
 
         // Layout per block: offset | first_key_len | first_key | last_key_len | last_key.
         buf.reserve(estimated_size);
         let original_len = buf.len();
+        buf.put_u32(block_meta.len() as u32);
         for meta in block_meta {
             buf.put_u32(meta.offset as u32);
             buf.put_u16(meta.first_key.len() as u16);
@@ -68,18 +70,36 @@ impl BlockMeta {
             buf.put_u16(meta.last_key.len() as u16);
             buf.put_slice(meta.last_key.raw_ref());
         }
+        buf.put_u32(crc32fast::hash(&buf[original_len..]));
         assert_eq!(estimated_size, buf.len() - original_len);
     }
 
     /// Decode block meta from a buffer.
-    pub fn decode_block_meta(mut buf: impl Buf) -> Vec<BlockMeta> {
+    pub fn decode_block_meta(mut buf: &[u8]) -> Result<Vec<BlockMeta>> {
+        ensure!(buf.len() >= 8, "block metadata is too short");
+        let checksum_offset = buf.len() - 4;
+        let checksum = (&buf[checksum_offset..]).get_u32();
+        if checksum != crc32fast::hash(&buf[..checksum_offset]) {
+            bail!("block metadata checksum mismatched");
+        }
+        buf = &buf[..checksum_offset];
+
         let mut block_meta = Vec::new();
-        // Metadata fills the whole input slice, so decode entries until no bytes remain.
-        while buf.has_remaining() {
+        let num_blocks = buf.get_u32() as usize;
+        for _ in 0..num_blocks {
+            ensure!(buf.remaining() >= 6, "malformed block metadata entry");
             let offset = buf.get_u32() as usize;
             let first_key_len = buf.get_u16() as usize;
+            ensure!(
+                buf.remaining() >= first_key_len + 2,
+                "malformed first key in block metadata"
+            );
             let first_key = KeyBytes::from_bytes(buf.copy_to_bytes(first_key_len));
             let last_key_len = buf.get_u16() as usize;
+            ensure!(
+                buf.remaining() >= last_key_len,
+                "malformed last key in block metadata"
+            );
             let last_key = KeyBytes::from_bytes(buf.copy_to_bytes(last_key_len));
             block_meta.push(BlockMeta {
                 offset,
@@ -87,7 +107,15 @@ impl BlockMeta {
                 last_key,
             });
         }
-        block_meta
+        ensure!(
+            !block_meta.is_empty(),
+            "SST must contain at least one data block"
+        );
+        ensure!(
+            !buf.has_remaining(),
+            "trailing bytes in block metadata section"
+        );
+        Ok(block_meta)
     }
 }
 
@@ -160,7 +188,7 @@ impl SsTable {
         let raw_meta_offset = file.read(bloom_offset - 4, 4)?;
         let block_meta_offset = (&raw_meta_offset[..]).get_u32() as u64;
         let raw_meta = file.read(block_meta_offset, bloom_offset - 4 - block_meta_offset)?;
-        let block_meta = BlockMeta::decode_block_meta(&raw_meta[..]);
+        let block_meta = BlockMeta::decode_block_meta(&raw_meta[..])?;
         Ok(Self {
             file,
             first_key: block_meta.first().unwrap().first_key.clone(),
@@ -202,10 +230,20 @@ impl SsTable {
             .block_meta
             .get(block_idx + 1)
             .map_or(self.block_meta_offset, |meta| meta.offset);
-        let block_data = self
+        ensure!(
+            offset_end >= offset + 4,
+            "block data is too short to contain checksum"
+        );
+        let block_data_with_checksum = self
             .file
             .read(offset as u64, (offset_end - offset) as u64)?;
-        Ok(Arc::new(Block::decode(&block_data[..])))
+        let block_len = block_data_with_checksum.len() - 4;
+        let checksum = (&block_data_with_checksum[block_len..]).get_u32();
+        let block_data = &block_data_with_checksum[..block_len];
+        if checksum != crc32fast::hash(block_data) {
+            bail!("block checksum mismatched");
+        }
+        Ok(Arc::new(Block::decode(block_data)))
     }
 
     /// Read a block from disk, with block cache. (Day 4)
