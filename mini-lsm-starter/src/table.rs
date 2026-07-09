@@ -48,35 +48,43 @@ impl BlockMeta {
     /// Encode block meta to a buffer.
     /// You may add extra fields to the buffer,
     /// in order to help keep track of `first_key` when decoding from the same buffer in the future.
-    pub fn encode_block_meta(block_meta: &[BlockMeta], buf: &mut Vec<u8>) {
+    pub fn encode_block_meta(block_meta: &[BlockMeta], max_ts: u64, buf: &mut Vec<u8>) {
         let mut estimated_size = std::mem::size_of::<u32>(); // number of blocks
         for meta in block_meta {
             estimated_size += std::mem::size_of::<u32>(); // block offset
             estimated_size += std::mem::size_of::<u16>(); // first key length
-            estimated_size += meta.first_key.len();
+            estimated_size += meta.first_key.raw_len();
             estimated_size += std::mem::size_of::<u16>(); // last key length
-            estimated_size += meta.last_key.len();
+            estimated_size += meta.last_key.raw_len();
         }
+        estimated_size += std::mem::size_of::<u64>(); // max timestamp
         estimated_size += std::mem::size_of::<u32>(); // checksum
 
-        // Layout per block: offset | first_key_len | first_key | last_key_len | last_key.
+        // Layout per block: offset | first_key_len | first_key | first_ts | last_key_len |
+        // last_key | last_ts. The max timestamp is stored once after all block metadata.
         buf.reserve(estimated_size);
         let original_len = buf.len();
         buf.put_u32(block_meta.len() as u32);
         for meta in block_meta {
             buf.put_u32(meta.offset as u32);
-            buf.put_u16(meta.first_key.len() as u16);
-            buf.put_slice(meta.first_key.raw_ref());
-            buf.put_u16(meta.last_key.len() as u16);
-            buf.put_slice(meta.last_key.raw_ref());
+            buf.put_u16(meta.first_key.key_len() as u16);
+            buf.put_slice(meta.first_key.key_ref());
+            buf.put_u64(meta.first_key.ts());
+            buf.put_u16(meta.last_key.key_len() as u16);
+            buf.put_slice(meta.last_key.key_ref());
+            buf.put_u64(meta.last_key.ts());
         }
+        buf.put_u64(max_ts);
         buf.put_u32(crc32fast::hash(&buf[original_len..]));
         assert_eq!(estimated_size, buf.len() - original_len);
     }
 
     /// Decode block meta from a buffer.
-    pub fn decode_block_meta(mut buf: &[u8]) -> Result<Vec<BlockMeta>> {
-        ensure!(buf.len() >= 8, "block metadata is too short");
+    pub fn decode_block_meta(mut buf: &[u8]) -> Result<(Vec<BlockMeta>, u64)> {
+        ensure!(
+            buf.len() >= std::mem::size_of::<u32>() * 2 + std::mem::size_of::<u64>(),
+            "block metadata is too short"
+        );
         let checksum_offset = buf.len() - 4;
         let checksum = (&buf[checksum_offset..]).get_u32();
         if checksum != crc32fast::hash(&buf[..checksum_offset]) {
@@ -87,24 +95,26 @@ impl BlockMeta {
         let mut block_meta = Vec::new();
         let num_blocks = buf.get_u32() as usize;
         for _ in 0..num_blocks {
-            ensure!(buf.remaining() >= 6, "malformed block metadata entry");
+            ensure!(buf.remaining() >= 24, "malformed block metadata entry");
             let offset = buf.get_u32() as usize;
             let first_key_len = buf.get_u16() as usize;
             ensure!(
-                buf.remaining() >= first_key_len + 2,
+                buf.remaining() >= first_key_len + std::mem::size_of::<u64>() + 2,
                 "malformed first key in block metadata"
             );
-            let first_key = KeyBytes::from_bytes(buf.copy_to_bytes(first_key_len));
+            let first_key = buf.copy_to_bytes(first_key_len);
+            let first_key_ts = buf.get_u64();
             let last_key_len = buf.get_u16() as usize;
             ensure!(
-                buf.remaining() >= last_key_len,
+                buf.remaining() >= last_key_len + std::mem::size_of::<u64>(),
                 "malformed last key in block metadata"
             );
-            let last_key = KeyBytes::from_bytes(buf.copy_to_bytes(last_key_len));
+            let last_key = buf.copy_to_bytes(last_key_len);
+            let last_key_ts = buf.get_u64();
             block_meta.push(BlockMeta {
                 offset,
-                first_key,
-                last_key,
+                first_key: KeyBytes::from_bytes_with_ts(first_key, first_key_ts),
+                last_key: KeyBytes::from_bytes_with_ts(last_key, last_key_ts),
             });
         }
         ensure!(
@@ -112,10 +122,15 @@ impl BlockMeta {
             "SST must contain at least one data block"
         );
         ensure!(
+            buf.remaining() >= std::mem::size_of::<u64>(),
+            "missing max timestamp in block metadata"
+        );
+        let max_ts = buf.get_u64();
+        ensure!(
             !buf.has_remaining(),
             "trailing bytes in block metadata section"
         );
-        Ok(block_meta)
+        Ok((block_meta, max_ts))
     }
 }
 
@@ -188,7 +203,7 @@ impl SsTable {
         let raw_meta_offset = file.read(bloom_offset - 4, 4)?;
         let block_meta_offset = (&raw_meta_offset[..]).get_u32() as u64;
         let raw_meta = file.read(block_meta_offset, bloom_offset - 4 - block_meta_offset)?;
-        let block_meta = BlockMeta::decode_block_meta(&raw_meta[..])?;
+        let (block_meta, max_ts) = BlockMeta::decode_block_meta(&raw_meta[..])?;
         Ok(Self {
             file,
             first_key: block_meta.first().unwrap().first_key.clone(),
@@ -198,7 +213,7 @@ impl SsTable {
             id,
             block_cache,
             bloom: Some(bloom),
-            max_ts: 0,
+            max_ts,
         })
     }
 

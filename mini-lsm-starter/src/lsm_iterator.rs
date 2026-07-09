@@ -57,8 +57,8 @@ impl LsmIterator {
             return;
         }
         self.is_valid = match self.end_bound.as_ref() {
-            Bound::Included(key) => self.inner.key().raw_ref() <= key.as_ref(),
-            Bound::Excluded(key) => self.inner.key().raw_ref() < key.as_ref(),
+            Bound::Included(key) => self.inner.key().key_ref() <= key.as_ref(),
+            Bound::Excluded(key) => self.inner.key().key_ref() < key.as_ref(),
             Bound::Unbounded => true,
         };
     }
@@ -86,7 +86,7 @@ impl StorageIterator for LsmIterator {
     }
 
     fn key(&self) -> &[u8] {
-        self.inner.key().raw_ref()
+        self.inner.key().key_ref()
     }
 
     fn value(&self) -> &[u8] {

@@ -32,9 +32,9 @@ pub struct BlockBuilder {
 fn compute_overlap(first_key: KeySlice, key: KeySlice) -> usize {
     // Every key is compressed against the first key so entries can be decoded independently.
     first_key
-        .raw_ref()
+        .key_ref()
         .iter()
-        .zip(key.raw_ref())
+        .zip(key.key_ref())
         .take_while(|(a, b)| a == b)
         .count()
 }
@@ -62,8 +62,8 @@ impl BlockBuilder {
         assert!(!key.is_empty(), "key must not be empty");
 
         let overlap = compute_overlap(self.first_key.as_key_slice(), key);
-        let key_suffix_len = key.len() - overlap;
-        let entry_size = key_suffix_len + value.len() + SIZEOF_U16 * 3;
+        let key_suffix_len = key.key_len() - overlap;
+        let entry_size = key_suffix_len + std::mem::size_of::<u64>() + value.len() + SIZEOF_U16 * 3;
         // Always accept the first entry, even if it alone exceeds the target block size.
         if !self.is_empty() && self.estimated_size() + entry_size + SIZEOF_U16 > self.block_size {
             return false;
@@ -72,10 +72,12 @@ impl BlockBuilder {
         // Record the start before appending the encoded entry.
         self.offsets.push(self.data.len() as u16);
 
-        // Entry layout: overlap length | key suffix length | key suffix | value length | value.
+        // Entry layout: overlap length | key suffix length | key suffix | timestamp | value
+        // length | value.
         self.data.put_u16(overlap as u16);
         self.data.put_u16(key_suffix_len as u16);
-        self.data.put_slice(&key.raw_ref()[overlap..]);
+        self.data.put_slice(&key.key_ref()[overlap..]);
+        self.data.put_u64(key.ts());
         self.data.put_u16(value.len() as u16);
         self.data.put_slice(value);
 

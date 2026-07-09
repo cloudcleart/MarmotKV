@@ -41,7 +41,9 @@ impl Block {
         let overlap_len = entry.get_u16();
         debug_assert_eq!(overlap_len, 0);
         let key_len = entry.get_u16() as usize;
-        KeyVec::from_vec(entry[..key_len].to_vec())
+        let key = entry[..key_len].to_vec();
+        entry.advance(key_len);
+        KeyVec::from_vec_with_ts(key, entry.get_u64())
     }
 }
 
@@ -114,12 +116,13 @@ impl BlockIterator {
 
         // Reconstruct the full key from the block's first key and this entry's suffix.
         self.key.clear();
-        self.key.append(&self.first_key.raw_ref()[..overlap_len]);
+        self.key.append(&self.first_key.key_ref()[..overlap_len]);
         self.key.append(key_suffix);
 
         entry.advance(key_suffix_len);
+        self.key.set_ts(entry.get_u64());
         let value_len = entry.get_u16() as usize;
-        let value_start = offset + SIZEOF_U16 * 3 + key_suffix_len;
+        let value_start = offset + SIZEOF_U16 * 3 + std::mem::size_of::<u64>() + key_suffix_len;
         self.value_range = (value_start, value_start + value_len);
     }
 
