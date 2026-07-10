@@ -34,10 +34,10 @@ use crate::iterators::{
     StorageIterator, concat_iterator::SstConcatIterator, merge_iterator::MergeIterator,
     two_merge_iterator::TwoMergeIterator,
 };
-use crate::key::{KeySlice, TS_RANGE_BEGIN};
+use crate::key::{KeySlice, TS_RANGE_BEGIN, TS_RANGE_END};
 use crate::lsm_iterator::{FusedIterator, LsmIterator};
 use crate::manifest::{Manifest, ManifestRecord};
-use crate::mem_table::{MemTable, map_bound};
+use crate::mem_table::{MemTable, map_bound, map_key_bound_plus_ts};
 use crate::mvcc::LsmMvccInner;
 use crate::table::{FileObject, SsTable, SsTableBuilder, SsTableIterator};
 
@@ -318,6 +318,16 @@ impl LsmStorageInner {
         self.mvcc.as_ref().unwrap()
     }
 
+    fn max_ts_in_memtable(memtable: &MemTable) -> Result<u64> {
+        let mut iter = memtable.scan(Bound::Unbounded, Bound::Unbounded);
+        let mut max_ts = 0;
+        while iter.is_valid() {
+            max_ts = max_ts.max(iter.key().ts());
+            iter.next()?;
+        }
+        Ok(max_ts)
+    }
+
     /// Start the storage engine by either loading an existing directory or creating a new one if the directory does
     /// not exist.
     pub(crate) fn open(path: impl AsRef<Path>, options: LsmStorageOptions) -> Result<Self> {
@@ -327,6 +337,7 @@ impl LsmStorageInner {
         let block_cache = Arc::new(BlockCache::new(1024));
         // SST ids start at 1; recovery bumps this past every id seen on disk.
         let mut next_sst_id = 1;
+        let mut last_commit_ts = 0;
 
         let compaction_controller = match &options.compaction_options {
             CompactionOptions::Leveled(options) => {
@@ -402,6 +413,7 @@ impl LsmStorageInner {
                     FileObject::open(&Self::path_of_sst_static(path, sst_id))
                         .with_context(|| format!("failed to open SST {sst_id}"))?,
                 )?;
+                last_commit_ts = last_commit_ts.max(sst.max_ts());
                 state.sstables.insert(sst_id, Arc::new(sst));
             }
 
@@ -427,6 +439,7 @@ impl LsmStorageInner {
                 for id in memtables {
                     let memtable =
                         MemTable::recover_from_wal(id, Self::path_of_wal_static(path, id))?;
+                    last_commit_ts = last_commit_ts.max(Self::max_ts_in_memtable(&memtable)?);
                     if !memtable.is_empty() {
                         state.imm_memtables.insert(0, Arc::new(memtable));
                     }
@@ -453,7 +466,7 @@ impl LsmStorageInner {
             compaction_controller,
             manifest: Some(manifest),
             options: options.into(),
-            mvcc: None,
+            mvcc: Some(LsmMvccInner::new(last_commit_ts)),
             compaction_filters: Arc::new(Mutex::new(Vec::new())),
         };
 
@@ -479,16 +492,14 @@ impl LsmStorageInner {
             Arc::clone(&guard)
         };
 
-        // Search from the newest memtable to the oldest so the latest version wins.
-        if let Some(value) = snapshot.memtable.get(key) {
-            // An empty value is a tombstone and must hide values in older memtables.
-            return Ok((!value.is_empty()).then_some(value));
-        }
+        let lower = Bound::Included(KeySlice::from_slice(key, TS_RANGE_BEGIN));
+        let upper = Bound::Included(KeySlice::from_slice(key, TS_RANGE_END));
+        let mut memtable_iters = Vec::with_capacity(snapshot.imm_memtables.len() + 1);
+        memtable_iters.push(Box::new(snapshot.memtable.scan(lower, upper)));
         for memtable in &snapshot.imm_memtables {
-            if let Some(value) = memtable.get(key) {
-                return Ok((!value.is_empty()).then_some(value));
-            }
+            memtable_iters.push(Box::new(memtable.scan(lower, upper)));
         }
+        let memtable_iter = MergeIterator::create(memtable_iters);
 
         // Point lookup only needs SSTs whose key range and bloom filter may
         // contain the target key.
@@ -533,9 +544,12 @@ impl LsmStorageInner {
             )?));
         }
 
-        // L0 is newer than all lower levels, and TwoMergeIterator prefers its
-        // first child when the same key appears in both.
-        let iter = TwoMergeIterator::create(l0_iter, MergeIterator::create(level_iters))?;
+        // Internal keys sort timestamps in descending order, so the first exact
+        // match is the latest version. An empty value is its tombstone.
+        let iter = TwoMergeIterator::create(
+            TwoMergeIterator::create(memtable_iter, l0_iter)?,
+            MergeIterator::create(level_iters),
+        )?;
         if iter.is_valid() && iter.key().key_ref() == key && !iter.value().is_empty() {
             return Ok(Some(Bytes::copy_from_slice(iter.value())));
         }
@@ -544,22 +558,26 @@ impl LsmStorageInner {
 
     /// Write a batch of data into the storage.
     pub fn write_batch<T: AsRef<[u8]>>(&self, batch: &[WriteBatchRecord<T>]) -> Result<()> {
-        for record in batch {
-            let size;
-            {
-                let guard = self.state.read();
+        let write_guard = self.mvcc().write_lock.lock();
+        let ts = self.mvcc().latest_commit_ts() + 1;
+
+        let size = {
+            let guard = self.state.read();
+            for record in batch {
                 match record {
-                    WriteBatchRecord::Put(key, value) => {
-                        guard.memtable.put(key.as_ref(), value.as_ref())?;
-                    }
-                    WriteBatchRecord::Del(key) => {
-                        guard.memtable.put(key.as_ref(), b"")?;
-                    }
+                    WriteBatchRecord::Put(key, value) => guard
+                        .memtable
+                        .put(KeySlice::from_slice(key.as_ref(), ts), value.as_ref())?,
+                    WriteBatchRecord::Del(key) => guard
+                        .memtable
+                        .put(KeySlice::from_slice(key.as_ref(), ts), b"")?,
                 }
-                size = guard.memtable.approximate_size();
             }
-            self.try_freeze(size)?;
-        }
+            guard.memtable.approximate_size()
+        };
+
+        self.try_freeze(size)?;
+        self.mvcc().update_commit_ts(ts);
         Ok(())
     }
 
@@ -728,10 +746,13 @@ impl LsmStorageInner {
 
         // MergeIterator resolves duplicate keys by input order, so iterators must
         // be added from newest to oldest.
+        let (internal_lower, internal_upper) = map_key_bound_plus_ts(lower, upper, TS_RANGE_BEGIN);
         let mut iters = Vec::with_capacity(snapshot.imm_memtables.len() + 1);
-        iters.push(Box::new(snapshot.memtable.scan(lower, upper)));
+        iters.push(Box::new(
+            snapshot.memtable.scan(internal_lower, internal_upper),
+        ));
         for memtable in &snapshot.imm_memtables {
-            iters.push(Box::new(memtable.scan(lower, upper)));
+            iters.push(Box::new(memtable.scan(internal_lower, internal_upper)));
         }
 
         let memtable_iter = MergeIterator::create(iters);

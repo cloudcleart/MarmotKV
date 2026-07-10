@@ -20,7 +20,7 @@ use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::key::KeySlice;
+use crate::key::{KeyBytes, KeySlice};
 
 pub struct Wal {
     file: Arc<Mutex<BufWriter<File>>>,
@@ -39,7 +39,7 @@ impl Wal {
         })
     }
 
-    pub fn recover(path: impl AsRef<Path>, skiplist: &SkipMap<Bytes, Bytes>) -> Result<Self> {
+    pub fn recover(path: impl AsRef<Path>, skiplist: &SkipMap<KeyBytes, Bytes>) -> Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
@@ -54,11 +54,13 @@ impl Wal {
             ensure!(cursor.remaining() >= 2, "malformed WAL record key length");
             let key_len = cursor.get_u16() as usize;
             ensure!(
-                cursor.remaining() >= key_len + 2,
+                cursor.remaining() >= key_len + 8 + 2,
                 "malformed WAL record key"
             );
             let key = Bytes::copy_from_slice(&cursor[..key_len]);
             cursor.advance(key_len);
+
+            let ts = cursor.get_u64();
 
             let value_len = cursor.get_u16() as usize;
             ensure!(
@@ -73,7 +75,7 @@ impl Wal {
             if checksum != crc32fast::hash(&buf[record_start..payload_end]) {
                 bail!("WAL record checksum mismatched");
             }
-            skiplist.insert(key, value);
+            skiplist.insert(KeyBytes::from_bytes_with_ts(key, ts), value);
         }
 
         Ok(Self {
@@ -81,12 +83,20 @@ impl Wal {
         })
     }
 
-    pub fn put(&self, key: &[u8], value: &[u8]) -> Result<()> {
+    pub fn put(&self, key: KeySlice, value: &[u8]) -> Result<()> {
+        ensure!(key.key_len() <= u16::MAX as usize, "WAL key is too large");
+        ensure!(value.len() <= u16::MAX as usize, "WAL value is too large");
         let mut file = self.file.lock();
-        let mut buf =
-            Vec::with_capacity(std::mem::size_of::<u16>() * 2 + key.len() + value.len() + 4);
-        buf.put_u16(key.len() as u16);
-        buf.put_slice(key);
+        let mut buf = Vec::with_capacity(
+            std::mem::size_of::<u16>() * 2
+                + std::mem::size_of::<u64>()
+                + key.key_len()
+                + value.len()
+                + std::mem::size_of::<u32>(),
+        );
+        buf.put_u16(key.key_len() as u16);
+        buf.put_slice(key.key_ref());
+        buf.put_u64(key.ts());
         buf.put_u16(value.len() as u16);
         buf.put_slice(value);
         buf.put_u32(crc32fast::hash(&buf));
