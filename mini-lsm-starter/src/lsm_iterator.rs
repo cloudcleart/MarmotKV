@@ -37,15 +37,21 @@ pub struct LsmIterator {
     inner: LsmIteratorInner,
     end_bound: Bound<Bytes>,
     is_valid: bool,
+    read_ts: u64,
     prev_key: Vec<u8>,
 }
 
 impl LsmIterator {
-    pub(crate) fn new(iter: LsmIteratorInner, end_bound: Bound<Bytes>) -> Result<Self> {
+    pub(crate) fn new(
+        iter: LsmIteratorInner,
+        end_bound: Bound<Bytes>,
+        read_ts: u64,
+    ) -> Result<Self> {
         let mut iter = Self {
             is_valid: iter.is_valid(),
             inner: iter,
             end_bound,
+            read_ts,
             prev_key: Vec::new(),
         };
         iter.check_bound();
@@ -71,9 +77,11 @@ impl LsmIterator {
         Ok(())
     }
 
-    /// Position at the latest non-deleted version of the next user key.
+    /// Position at the latest visible, non-deleted version of the next user key.
     fn move_to_next_key(&mut self) -> Result<()> {
         loop {
+            // All versions of a key that has already been returned (or hidden by
+            // a tombstone) must be skipped before considering the next user key.
             while self.is_valid && self.inner.key().key_ref() == self.prev_key {
                 self.next_inner()?;
             }
@@ -83,6 +91,27 @@ impl LsmIterator {
 
             self.prev_key.clear();
             self.prev_key.extend_from_slice(self.inner.key().key_ref());
+
+            // Internal keys are ordered by user key ascending and timestamp
+            // descending. Skip versions committed after this snapshot.
+            while self.is_valid
+                && self.inner.key().key_ref() == self.prev_key
+                && self.inner.key().ts() > self.read_ts
+            {
+                self.next_inner()?;
+            }
+            if !self.is_valid {
+                return Ok(());
+            }
+
+            // Every version of this key was newer than the snapshot. The inner
+            // iterator is already at the next user key, so restart selection.
+            if self.inner.key().key_ref() != self.prev_key {
+                continue;
+            }
+
+            // An empty value is a tombstone. Keeping prev_key set causes the
+            // next loop iteration to skip all older versions of the same key.
             if !self.inner.value().is_empty() {
                 return Ok(());
             }
