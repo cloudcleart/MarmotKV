@@ -37,6 +37,7 @@ pub struct LsmIterator {
     inner: LsmIteratorInner,
     end_bound: Bound<Bytes>,
     is_valid: bool,
+    prev_key: Vec<u8>,
 }
 
 impl LsmIterator {
@@ -45,9 +46,10 @@ impl LsmIterator {
             is_valid: iter.is_valid(),
             inner: iter,
             end_bound,
+            prev_key: Vec::new(),
         };
         iter.check_bound();
-        iter.move_to_non_delete()?;
+        iter.move_to_next_key()?;
         Ok(iter)
     }
 
@@ -69,12 +71,22 @@ impl LsmIterator {
         Ok(())
     }
 
-    /// Skip tombstones so deleted keys are not exposed to storage users.
-    fn move_to_non_delete(&mut self) -> Result<()> {
-        while self.is_valid && self.inner.value().is_empty() {
-            self.next_inner()?;
+    /// Position at the latest non-deleted version of the next user key.
+    fn move_to_next_key(&mut self) -> Result<()> {
+        loop {
+            while self.is_valid && self.inner.key().key_ref() == self.prev_key {
+                self.next_inner()?;
+            }
+            if !self.is_valid {
+                return Ok(());
+            }
+
+            self.prev_key.clear();
+            self.prev_key.extend_from_slice(self.inner.key().key_ref());
+            if !self.inner.value().is_empty() {
+                return Ok(());
+            }
         }
-        Ok(())
     }
 }
 
@@ -95,7 +107,7 @@ impl StorageIterator for LsmIterator {
 
     fn next(&mut self) -> Result<()> {
         self.next_inner()?;
-        self.move_to_non_delete()
+        self.move_to_next_key()
     }
 
     fn num_active_iterators(&self) -> usize {

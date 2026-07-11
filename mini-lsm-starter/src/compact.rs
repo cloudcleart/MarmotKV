@@ -139,41 +139,43 @@ impl LsmStorageInner {
     fn compact_generate_sst_from_iter(
         &self,
         mut iter: impl for<'a> StorageIterator<KeyType<'a> = KeySlice<'a>>,
-        compact_to_bottom_level: bool,
+        _compact_to_bottom_level: bool,
     ) -> Result<Vec<Arc<SsTable>>> {
         let mut builder = None;
         let mut new_sstables = Vec::new();
+        let mut last_key = Vec::new();
 
         while iter.is_valid() {
-            // At the bottom level a tombstone shadows nothing below it, so it can
-            // be dropped instead of being written out. Above the bottom level we
-            // must keep it to keep shadowing older entries on lower levels.
-            let drop_tombstone = compact_to_bottom_level && iter.value().is_empty();
-            if !drop_tombstone {
-                if builder.is_none() {
-                    builder = Some(SsTableBuilder::new(self.options.block_size));
-                }
-                let builder_inner = builder.as_mut().unwrap();
-                builder_inner.add(iter.key(), iter.value());
-
-                // Split the sorted output run into multiple SSTs once it grows
-                // past the configured target size.
-                if builder_inner.estimated_size() >= self.options.target_sst_size {
-                    let sst_id = self.next_sst_id();
-                    let builder_to_build = builder.take().unwrap();
-                    let sst = Arc::new(builder_to_build.build(
-                        sst_id,
-                        Some(self.block_cache.clone()),
-                        self.path_of_sst(sst_id),
-                    )?);
-                    new_sstables.push(sst);
-                }
+            if builder.is_none() {
+                builder = Some(SsTableBuilder::new(self.options.block_size));
             }
+
+            let same_as_last_key = iter.key().key_ref() == last_key;
+            if builder.as_ref().unwrap().estimated_size() >= self.options.target_sst_size
+                && !same_as_last_key
+            {
+                let sst_id = self.next_sst_id();
+                let builder_to_build = builder.take().unwrap();
+                let sst = Arc::new(builder_to_build.build(
+                    sst_id,
+                    Some(self.block_cache.clone()),
+                    self.path_of_sst(sst_id),
+                )?);
+                new_sstables.push(sst);
+                builder = Some(SsTableBuilder::new(self.options.block_size));
+            }
+
+            builder.as_mut().unwrap().add(iter.key(), iter.value());
+
+            if !same_as_last_key {
+                last_key.clear();
+                last_key.extend_from_slice(iter.key().key_ref());
+            }
+
             iter.next()?;
         }
 
-        // Flush the final partially-filled builder. If every surviving key was
-        // a tombstone at the bottom level, builder stays None and no SST is made.
+        // Flush the final partially-filled builder.
         if let Some(builder) = builder {
             let sst_id = self.next_sst_id();
             let sst = Arc::new(builder.build(

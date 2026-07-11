@@ -558,7 +558,7 @@ impl LsmStorageInner {
 
     /// Write a batch of data into the storage.
     pub fn write_batch<T: AsRef<[u8]>>(&self, batch: &[WriteBatchRecord<T>]) -> Result<()> {
-        let write_guard = self.mvcc().write_lock.lock();
+        let _write_guard = self.mvcc().write_lock.lock();
         let ts = self.mvcc().latest_commit_ts() + 1;
 
         let size = {
