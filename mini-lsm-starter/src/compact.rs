@@ -139,20 +139,43 @@ impl LsmStorageInner {
     fn compact_generate_sst_from_iter(
         &self,
         mut iter: impl for<'a> StorageIterator<KeyType<'a> = KeySlice<'a>>,
-        _compact_to_bottom_level: bool,
+        compact_to_bottom_level: bool,
     ) -> Result<Vec<Arc<SsTable>>> {
-        let mut builder = None;
+        let mut builder: Option<SsTableBuilder> = None;
         let mut new_sstables = Vec::new();
-        let mut last_key = Vec::new();
+        let watermark = self.mvcc().watermark();
+        let mut last_key: Option<Vec<u8>> = None;
+        let mut retained_version_below_watermark = false;
 
         while iter.is_valid() {
+            let is_new_key = last_key.as_deref() != Some(iter.key().key_ref());
+            if is_new_key {
+                last_key = Some(iter.key().key_ref().to_vec());
+                retained_version_below_watermark = false;
+            }
+
+            if iter.key().ts() <= watermark {
+                if retained_version_below_watermark {
+                    iter.next()?;
+                    continue;
+                }
+                retained_version_below_watermark = true;
+
+                // At the bottom level there cannot be an older value in a lower
+                // level. If the newest version of a key is an expired tombstone,
+                // the tombstone and every older version of that key can be dropped.
+                if compact_to_bottom_level && is_new_key && iter.value().is_empty() {
+                    iter.next()?;
+                    continue;
+                }
+            }
+
             if builder.is_none() {
                 builder = Some(SsTableBuilder::new(self.options.block_size));
             }
 
-            let same_as_last_key = iter.key().key_ref() == last_key;
             if builder.as_ref().unwrap().estimated_size() >= self.options.target_sst_size
-                && !same_as_last_key
+                && is_new_key
             {
                 let sst_id = self.next_sst_id();
                 let builder_to_build = builder.take().unwrap();
@@ -166,11 +189,6 @@ impl LsmStorageInner {
             }
 
             builder.as_mut().unwrap().add(iter.key(), iter.value());
-
-            if !same_as_last_key {
-                last_key.clear();
-                last_key.extend_from_slice(iter.key().key_ref());
-            }
 
             iter.next()?;
         }
