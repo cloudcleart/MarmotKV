@@ -50,32 +50,53 @@ impl Wal {
 
         let mut cursor = buf.as_slice();
         while cursor.has_remaining() {
-            let record_start = buf.len() - cursor.len();
-            ensure!(cursor.remaining() >= 2, "malformed WAL record key length");
-            let key_len = cursor.get_u16() as usize;
-            ensure!(
-                cursor.remaining() >= key_len + 8 + 2,
-                "malformed WAL record key"
+            ensure!(cursor.remaining() >= 4, "malformed WAL batch header");
+            let batch_size = cursor.get_u32() as usize;
+            let required_size = batch_size
+                .checked_add(4)
+                .context("WAL batch size overflow")?;
+            ensure!(cursor.remaining() >= required_size, "incomplete WAL batch");
+
+            let body = &cursor[..batch_size];
+            let expected_checksum = u32::from_be_bytes(
+                cursor[batch_size..required_size]
+                    .try_into()
+                    .expect("checksum has a fixed size"),
             );
-            let key = Bytes::copy_from_slice(&cursor[..key_len]);
-            cursor.advance(key_len);
-
-            let ts = cursor.get_u64();
-
-            let value_len = cursor.get_u16() as usize;
-            ensure!(
-                cursor.remaining() >= value_len + 4,
-                "malformed WAL record value"
-            );
-            let value = Bytes::copy_from_slice(&cursor[..value_len]);
-            cursor.advance(value_len);
-
-            let payload_end = buf.len() - cursor.len();
-            let checksum = cursor.get_u32();
-            if checksum != crc32fast::hash(&buf[record_start..payload_end]) {
-                bail!("WAL record checksum mismatched");
+            if expected_checksum != crc32fast::hash(body) {
+                bail!("WAL batch checksum mismatched");
             }
-            skiplist.insert(KeyBytes::from_bytes_with_ts(key, ts), value);
+
+            let mut batch_cursor = body;
+            let mut entries = Vec::new();
+            while batch_cursor.has_remaining() {
+                ensure!(
+                    batch_cursor.remaining() >= 2,
+                    "malformed WAL record key length"
+                );
+                let key_len = batch_cursor.get_u16() as usize;
+                ensure!(
+                    batch_cursor.remaining() >= key_len + 8 + 2,
+                    "malformed WAL record key"
+                );
+                let key = Bytes::copy_from_slice(&batch_cursor[..key_len]);
+                batch_cursor.advance(key_len);
+
+                let ts = batch_cursor.get_u64();
+                let value_len = batch_cursor.get_u16() as usize;
+                ensure!(
+                    batch_cursor.remaining() >= value_len,
+                    "malformed WAL record value"
+                );
+                let value = Bytes::copy_from_slice(&batch_cursor[..value_len]);
+                batch_cursor.advance(value_len);
+                entries.push((key, ts, value));
+            }
+
+            for (key, ts, value) in entries {
+                skiplist.insert(KeyBytes::from_bytes_with_ts(key, ts), value);
+            }
+            cursor.advance(required_size);
         }
 
         Ok(Self {
@@ -84,29 +105,30 @@ impl Wal {
     }
 
     pub fn put(&self, key: KeySlice, value: &[u8]) -> Result<()> {
-        ensure!(key.key_len() <= u16::MAX as usize, "WAL key is too large");
-        ensure!(value.len() <= u16::MAX as usize, "WAL value is too large");
-        let mut file = self.file.lock();
-        let mut buf = Vec::with_capacity(
-            std::mem::size_of::<u16>() * 2
-                + std::mem::size_of::<u64>()
-                + key.key_len()
-                + value.len()
-                + std::mem::size_of::<u32>(),
-        );
-        buf.put_u16(key.key_len() as u16);
-        buf.put_slice(key.key_ref());
-        buf.put_u64(key.ts());
-        buf.put_u16(value.len() as u16);
-        buf.put_slice(value);
-        buf.put_u32(crc32fast::hash(&buf));
-        file.write_all(&buf)?;
-        Ok(())
+        self.put_batch(&[(key, value)])
     }
 
     /// Implement this in week 3, day 5; if you want to implement this earlier, use `&[u8]` as the key type.
-    pub fn put_batch(&self, _data: &[(KeySlice, &[u8])]) -> Result<()> {
-        unimplemented!()
+    pub fn put_batch(&self, data: &[(KeySlice, &[u8])]) -> Result<()> {
+        let mut body = Vec::new();
+        for (key, value) in data {
+            ensure!(key.key_len() <= u16::MAX as usize, "WAL key is too large");
+            ensure!(value.len() <= u16::MAX as usize, "WAL value is too large");
+            body.put_u16(key.key_len() as u16);
+            body.put_slice(key.key_ref());
+            body.put_u64(key.ts());
+            body.put_u16(value.len() as u16);
+            body.put_slice(value);
+        }
+        ensure!(body.len() <= u32::MAX as usize, "WAL batch is too large");
+
+        let mut batch = Vec::with_capacity(4 + body.len() + 4);
+        batch.put_u32(body.len() as u32);
+        batch.put_slice(&body);
+        batch.put_u32(crc32fast::hash(&body));
+
+        self.file.lock().write_all(&batch)?;
+        Ok(())
     }
 
     pub fn sync(&self) -> Result<()> {

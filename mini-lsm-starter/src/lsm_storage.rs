@@ -567,18 +567,21 @@ impl LsmStorageInner {
         let _write_guard = self.mvcc().write_lock.lock();
         let ts = self.mvcc().latest_commit_ts() + 1;
 
-        let size = {
-            let guard = self.state.read();
-            for record in batch {
-                match record {
-                    WriteBatchRecord::Put(key, value) => guard
-                        .memtable
-                        .put(KeySlice::from_slice(key.as_ref(), ts), value.as_ref())?,
-                    WriteBatchRecord::Del(key) => guard
-                        .memtable
-                        .put(KeySlice::from_slice(key.as_ref(), ts), b"")?,
+        let mut data = Vec::with_capacity(batch.len());
+        for record in batch {
+            match record {
+                WriteBatchRecord::Put(key, value) => {
+                    data.push((KeySlice::from_slice(key.as_ref(), ts), value.as_ref()))
+                }
+                WriteBatchRecord::Del(key) => {
+                    data.push((KeySlice::from_slice(key.as_ref(), ts), b"".as_slice()))
                 }
             }
+        }
+
+        let size = {
+            let guard = self.state.read();
+            guard.memtable.put_batch(&data)?;
             guard.memtable.approximate_size()
         };
 
