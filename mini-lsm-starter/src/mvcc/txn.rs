@@ -24,7 +24,7 @@ use std::{
     },
 };
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bytes::Bytes;
 use crossbeam_skiplist::{SkipMap, map::Entry};
 use ouroboros::self_referencing;
@@ -35,6 +35,7 @@ use crate::{
     lsm_iterator::{FusedIterator, LsmIterator},
     lsm_storage::{LsmStorageInner, WriteBatchRecord},
     mem_table::map_bound,
+    mvcc::CommittedTxnData,
 };
 
 pub struct Transaction {
@@ -42,13 +43,19 @@ pub struct Transaction {
     pub(crate) inner: Arc<LsmStorageInner>,
     pub(crate) local_storage: Arc<SkipMap<Bytes, Bytes>>,
     pub(crate) committed: Arc<AtomicBool>,
-    /// Write set and read set
+    /// Key hashes tracked as `(write_set, read_set)` when serializable validation is enabled.
     pub(crate) key_hashes: Option<Mutex<(HashSet<u32>, HashSet<u32>)>>,
 }
 
 impl Transaction {
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
         self.ensure_not_committed();
+        // Record the lookup before any early return, including reads that miss.
+        if let Some(key_hashes) = &self.key_hashes {
+            let mut key_hashes = key_hashes.lock();
+            let (_, read_set) = &mut *key_hashes;
+            read_set.insert(farmhash::hash32(key));
+        }
         if let Some(entry) = self.local_storage.get(key) {
             if entry.value().is_empty() {
                 return Ok(None);
@@ -81,18 +88,49 @@ impl Transaction {
         self.ensure_not_committed();
         self.local_storage
             .insert(Bytes::copy_from_slice(key), Bytes::copy_from_slice(value));
+        if let Some(key_hashes) = &self.key_hashes {
+            let mut key_hashes = key_hashes.lock();
+            let (write_set, _) = &mut *key_hashes;
+            write_set.insert(farmhash::hash32(key));
+        }
     }
 
     pub fn delete(&self, key: &[u8]) {
         self.ensure_not_committed();
         self.local_storage
             .insert(Bytes::copy_from_slice(key), Bytes::new());
+        if let Some(key_hashes) = &self.key_hashes {
+            let mut key_hashes = key_hashes.lock();
+            let (write_set, _) = &mut *key_hashes;
+            write_set.insert(farmhash::hash32(key));
+        }
     }
 
     pub fn commit(&self) -> Result<()> {
         self.committed
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .expect("cannot operate on committed transaction");
+
+        // Keep validation, the physical write, and metadata publication in one commit phase.
+        let _commit_guard = self.inner.mvcc().commit_lock.lock();
+        let serializable = self.key_hashes.is_some();
+
+        if let Some(key_hashes) = &self.key_hashes {
+            let key_hashes = key_hashes.lock();
+            let (write_set, read_set) = &*key_hashes;
+
+            // Read-only transactions can always be serialized at their snapshot timestamp.
+            if !write_set.is_empty() {
+                let committed_txns = self.inner.mvcc().committed_txns.lock();
+                // The upper bound is implicit: commit_lock prevents a transaction at or after
+                // our expected commit timestamp from being published during validation.
+                for (_, committed_txn) in committed_txns.range((self.read_ts + 1)..) {
+                    if !read_set.is_disjoint(&committed_txn.key_hashes) {
+                        bail!("serializable check failed");
+                    }
+                }
+            }
+        }
 
         let batch = self
             .local_storage
@@ -106,7 +144,26 @@ impl Transaction {
             })
             .collect::<Vec<_>>();
 
-        self.inner.write_batch(&batch)
+        let commit_ts = self.inner.write_batch_inner(&batch)?;
+
+        // Publish the write set only after the batch has been written at commit_ts.
+        if serializable {
+            let mut committed_txns = self.inner.mvcc().committed_txns.lock();
+            let mut key_hashes = self.key_hashes.as_ref().unwrap().lock();
+            let (write_set, _) = &mut *key_hashes;
+            let old_txn = committed_txns.insert(
+                commit_ts,
+                CommittedTxnData {
+                    // The transaction is terminal, so move the set instead of cloning it.
+                    key_hashes: std::mem::take(write_set),
+                    read_ts: self.read_ts,
+                    commit_ts,
+                },
+            );
+            assert!(old_txn.is_none());
+        }
+
+        Ok(())
     }
 
     fn ensure_not_committed(&self) {
@@ -169,7 +226,7 @@ impl StorageIterator for TxnLocalIterator {
 }
 
 pub struct TxnIterator {
-    _txn: Arc<Transaction>,
+    txn: Arc<Transaction>,
     iter: TwoMergeIterator<TxnLocalIterator, FusedIterator<LsmIterator>>,
 }
 
@@ -178,16 +235,29 @@ impl TxnIterator {
         txn: Arc<Transaction>,
         iter: TwoMergeIterator<TxnLocalIterator, FusedIterator<LsmIterator>>,
     ) -> Result<Self> {
-        let mut iter = Self { _txn: txn, iter };
+        let mut iter = Self { txn, iter };
         iter.skip_deletes()?;
+        // A newly created iterator is already positioned at its first visible item.
+        if iter.is_valid() {
+            iter.add_to_read_set(iter.key());
+        }
         Ok(iter)
     }
 
     fn skip_deletes(&mut self) -> Result<()> {
+        // Tombstones are not visible to the caller and must not enter the read set.
         while self.iter.is_valid() && self.iter.value().is_empty() {
             self.iter.next()?;
         }
         Ok(())
+    }
+
+    fn add_to_read_set(&self, key: &[u8]) {
+        if let Some(key_hashes) = &self.txn.key_hashes {
+            let mut key_hashes = key_hashes.lock();
+            let (_, read_set) = &mut *key_hashes;
+            read_set.insert(farmhash::hash32(key));
+        }
     }
 }
 
@@ -211,7 +281,12 @@ impl StorageIterator for TxnIterator {
 
     fn next(&mut self) -> Result<()> {
         self.iter.next()?;
-        self.skip_deletes()
+        self.skip_deletes()?;
+        // Track the next user-visible item after all tombstones have been skipped.
+        if self.is_valid() {
+            self.add_to_read_set(self.key());
+        }
+        Ok(())
     }
 
     fn num_active_iterators(&self) -> usize {
