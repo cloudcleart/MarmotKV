@@ -161,6 +161,17 @@ impl Transaction {
                 },
             );
             assert!(old_txn.is_none());
+
+            // Transactions older than the oldest active snapshot can no longer participate in
+            // serializable validation, so discard their conflict metadata from the oldest end.
+            let watermark = self.inner.mvcc().watermark();
+            while let Some(entry) = committed_txns.first_entry() {
+                if *entry.key() < watermark {
+                    entry.remove();
+                } else {
+                    break;
+                }
+            }
         }
 
         Ok(())
