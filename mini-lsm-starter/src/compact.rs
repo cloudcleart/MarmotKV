@@ -37,7 +37,7 @@ use crate::iterators::concat_iterator::SstConcatIterator;
 use crate::iterators::merge_iterator::MergeIterator;
 use crate::iterators::two_merge_iterator::TwoMergeIterator;
 use crate::key::KeySlice;
-use crate::lsm_storage::{LsmStorageInner, LsmStorageState};
+use crate::lsm_storage::{CompactionFilter, LsmStorageInner, LsmStorageState};
 use crate::manifest::ManifestRecord;
 use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
 
@@ -145,9 +145,14 @@ impl LsmStorageInner {
         let mut new_sstables = Vec::new();
         let watermark = self.mvcc().watermark();
         let mut last_key: Option<Vec<u8>> = None;
+        // For each user key, retain at most its newest version at or below the
+        // watermark. All older versions are no longer visible to any snapshot.
         let mut retained_version_below_watermark = false;
+        // Use a stable filter snapshot for this compaction without holding the
+        // mutex while scanning and writing all input entries.
+        let compaction_filters = self.compaction_filters.lock().clone();
 
-        while iter.is_valid() {
+        'outer: while iter.is_valid() {
             let is_new_key = last_key.as_deref() != Some(iter.key().key_ref());
             if is_new_key {
                 last_key = Some(iter.key().key_ref().to_vec());
@@ -167,6 +172,21 @@ impl LsmStorageInner {
                 if compact_to_bottom_level && is_new_key && iter.value().is_empty() {
                     iter.next()?;
                     continue;
+                }
+
+                // A filter replaces the normally retained watermark-boundary
+                // version. Since the state above is already marked as retained,
+                // subsequent older versions of this user key will also be GC'd.
+                for filter in &compaction_filters {
+                    match filter {
+                        CompactionFilter::Prefix(prefix)
+                            if iter.key().key_ref().starts_with(prefix.as_ref()) =>
+                        {
+                            iter.next()?;
+                            continue 'outer;
+                        }
+                        _ => {}
+                    }
                 }
             }
 
