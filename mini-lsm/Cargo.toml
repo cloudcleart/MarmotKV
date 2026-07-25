@@ -1,5 +1,5 @@
 [package]
-name = "mini-lsm-starter"
+name = "mini-lsm"
 version = "0.2.0"
 edition = "2024"
 publish = false

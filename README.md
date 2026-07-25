@@ -2,6 +2,12 @@
 
 A standalone Rust implementation of an embedded LSM-tree key-value storage engine.
 
+## Project origin
+
+This project is derived from [skyzh/mini-lsm](https://github.com/skyzh/mini-lsm),
+the Mini-LSM teaching project created by Alex Chi. This repository reorganizes,
+completes, and streamlines the original code for continued learning and development.
+
 ## Features
 
 - Concurrent skip-list memtables
@@ -39,8 +45,8 @@ Run the compaction strategy simulator:
 cargo run --bin compaction-simulator -- leveled
 ```
 
-The implementation is located in `mini-lsm-starter/src`. Tests remain alongside the source under
-`mini-lsm-starter/src/tests`.
+The implementation is located in `mini-lsm/src`. Tests remain alongside the source under
+`mini-lsm/src/tests`.
 
 ## License
 
