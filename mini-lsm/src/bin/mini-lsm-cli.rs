@@ -246,8 +246,20 @@ struct Repl {
 
 impl Repl {
     pub fn run(mut self) -> Result<()> {
-        self.bootstrap()?;
+        let run_result = self.bootstrap().and_then(|_| self.run_loop());
+        let close_result = self.handler.lsm.close();
 
+        match (run_result, close_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(run_error), Ok(())) => Err(run_error),
+            (Ok(()), Err(close_error)) => Err(close_error),
+            (Err(run_error), Err(close_error)) => Err(anyhow::anyhow!(
+                "REPL failed: {run_error:#}; storage shutdown also failed: {close_error:#}"
+            )),
+        }
+    }
+
+    fn run_loop(&mut self) -> Result<()> {
         loop {
             let readline = self.editor.readline(&self.prompt)?;
             if readline.trim().is_empty() {

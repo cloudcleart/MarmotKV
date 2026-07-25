@@ -19,11 +19,11 @@ use std::fs::File;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
-use parking_lot::{Mutex, MutexGuard, RwLock};
+use parking_lot::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 use crate::block::Block;
 use crate::compact::{
@@ -45,6 +45,10 @@ use crate::mvcc::{
 use crate::table::{FileObject, SsTable, SsTableBuilder, SsTableIterator};
 
 pub type BlockCache = moka::sync::Cache<(usize, usize), Arc<Block>>;
+
+const STORAGE_RUNNING: u8 = 0;
+const STORAGE_CLOSING: u8 = 1;
+const STORAGE_CLOSED: u8 = 2;
 
 /// Represents the state of the storage engine.
 #[derive(Clone)]
@@ -175,12 +179,17 @@ pub struct MiniLsm {
     compaction_notifier: crossbeam_channel::Sender<()>,
     /// The handle for the compaction thread. (In week 2)
     compaction_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Stores the final shutdown error so repeated `close` calls are deterministic.
+    shutdown_error: Mutex<Option<String>>,
 }
 
 impl Drop for MiniLsm {
     fn drop(&mut self) {
-        self.compaction_notifier.send(()).ok();
-        self.flush_notifier.send(()).ok();
+        if self.inner.lifecycle.load(Ordering::Acquire) != STORAGE_CLOSED
+            && let Err(error) = self.shutdown()
+        {
+            eprintln!("mini-lsm shutdown during drop failed: {error:#}");
+        }
     }
 }
 
@@ -188,43 +197,85 @@ impl MiniLsm {
     /// Gracefully shut down the engine: stop the background threads and, when
     /// WAL is disabled, persist every in-memory write before returning.
     pub fn close(&self) -> Result<()> {
-        // Signal both background threads to exit, then wait for them to finish
-        // so no flush/compaction runs concurrently with the shutdown below.
+        self.shutdown()
+    }
+
+    fn shutdown(&self) -> Result<()> {
+        // The exclusive lifecycle guard waits for every in-flight foreground
+        // operation and prevents any new operation from starting.
+        let _lifecycle_guard = self.inner.operation_gate.write();
+
+        if self.inner.lifecycle.load(Ordering::Acquire) == STORAGE_CLOSED {
+            return self.shutdown_result();
+        }
+        if self.inner.lifecycle.load(Ordering::Acquire) == STORAGE_CLOSING {
+            bail!("storage is already closing");
+        }
+        self.inner
+            .lifecycle
+            .store(STORAGE_CLOSING, Ordering::Release);
+
+        // Signal both background threads before joining either one.
         self.compaction_notifier.send(()).ok();
         self.flush_notifier.send(()).ok();
 
-        if let Some(compaction_thread) = self.compaction_thread.lock().take() {
-            compaction_thread
-                .join()
-                .map_err(|_| anyhow::anyhow!("compaction thread panicked"))?;
+        let mut errors = Vec::new();
+        if let Some(compaction_thread) = self.compaction_thread.lock().take()
+            && compaction_thread.join().is_err()
+        {
+            errors.push("compaction thread panicked".to_string());
         }
-        if let Some(flush_thread) = self.flush_thread.lock().take() {
-            flush_thread
-                .join()
-                .map_err(|_| anyhow::anyhow!("flush thread panicked"))?;
+        if let Some(flush_thread) = self.flush_thread.lock().take()
+            && flush_thread.join().is_err()
+        {
+            errors.push("flush thread panicked".to_string());
         }
 
-        // Without a WAL, memtables only live in memory, so they must be flushed
-        // to SSTs on close or their data would be lost. (WAL recovery is added
-        // in the next chapter; that path can skip this flush.)
-        if !self.inner.options.enable_wal {
-            // Freeze the active memtable so it joins the immutable list and gets
-            // flushed by the loop below. Skip if it is empty (nothing to flush).
-            if !self.inner.state.read().memtable.is_empty() {
-                self.inner
-                    .force_freeze_memtable(&self.inner.state_lock.lock())?;
+        let persist_result = (|| -> Result<()> {
+            // Without a WAL, memtables only live in memory, so they must be
+            // flushed to SSTs before shutdown completes.
+            if !self.inner.options.enable_wal {
+                if !self.inner.state.read().memtable.is_empty() {
+                    self.inner
+                        .force_freeze_memtable(&self.inner.state_lock.lock())?;
+                }
+                while !self.inner.state.read().imm_memtables.is_empty() {
+                    self.inner.force_flush_next_imm_memtable()?;
+                }
+            } else {
+                self.inner.sync_wal()?;
+                self.inner.sync_dir()?;
             }
-            // Flush immutable memtables one by one until none remain; each flush
-            // writes an SST, records it in the manifest, and fsyncs the dir.
-            while !self.inner.state.read().imm_memtables.is_empty() {
-                self.inner.force_flush_next_imm_memtable()?;
-            }
+            Ok(())
+        })();
+        if let Err(error) = persist_result {
+            errors.push(format!(
+                "failed to persist storage during shutdown: {error:#}"
+            ));
+        }
+
+        if let Some(error) = self.inner.background_error.lock().clone() {
+            errors.push(format!("background worker failed: {error}"));
+        }
+
+        self.inner
+            .lifecycle
+            .store(STORAGE_CLOSED, Ordering::Release);
+
+        if errors.is_empty() {
+            *self.shutdown_error.lock() = None;
         } else {
-            self.inner.sync()?;
-            self.inner.sync_dir()?;
+            *self.shutdown_error.lock() = Some(errors.join("; "));
         }
+        self.shutdown_result()
+    }
 
-        Ok(())
+    fn shutdown_result(&self) -> Result<()> {
+        if let Some(error) = self.shutdown_error.lock().clone() {
+            Err(anyhow!(error))
+        } else {
+            Ok(())
+        }
     }
 
     /// Start the storage engine by either loading an existing directory or creating a new one if the directory does
@@ -241,6 +292,7 @@ impl MiniLsm {
             flush_thread: Mutex::new(flush_thread),
             compaction_notifier: tx1,
             compaction_thread: Mutex::new(compaction_thread),
+            shutdown_error: Mutex::new(None),
         }))
     }
 
@@ -252,8 +304,10 @@ impl MiniLsm {
         self.inner.write_batch(batch)
     }
 
-    pub fn add_compaction_filter(&self, compaction_filter: CompactionFilter) {
-        self.inner.add_compaction_filter(compaction_filter)
+    pub fn add_compaction_filter(&self, compaction_filter: CompactionFilter) -> Result<()> {
+        let _operation_guard = self.inner.begin_operation()?;
+        self.inner.add_compaction_filter(compaction_filter);
+        Ok(())
     }
 
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
@@ -278,6 +332,7 @@ impl MiniLsm {
 
     /// Only call this in test cases due to race conditions
     pub fn force_flush(&self) -> Result<()> {
+        let _operation_guard = self.inner.begin_operation()?;
         if !self.inner.state.read().memtable.is_empty() {
             self.inner
                 .force_freeze_memtable(&self.inner.state_lock.lock())?;
@@ -289,12 +344,18 @@ impl MiniLsm {
     }
 
     pub fn force_full_compaction(&self) -> Result<()> {
+        let _operation_guard = self.inner.begin_operation()?;
         self.inner.force_full_compaction()
     }
 }
 
 /// The storage interface of the LSM tree.
 pub(crate) struct LsmStorageInner {
+    /// Shared by foreground operations and shutdown to prevent close/write races.
+    operation_gate: RwLock<()>,
+    lifecycle: AtomicU8,
+    /// The first background failure is retained and surfaced to callers.
+    pub(crate) background_error: Mutex<Option<String>>,
     pub(crate) state: Arc<RwLock<Arc<LsmStorageState>>>,
     pub(crate) state_lock: Mutex<()>,
     path: PathBuf,
@@ -308,6 +369,27 @@ pub(crate) struct LsmStorageInner {
 }
 
 impl LsmStorageInner {
+    pub(crate) fn begin_operation(&self) -> Result<RwLockReadGuard<'_, ()>> {
+        let guard = self.operation_gate.read();
+        match self.lifecycle.load(Ordering::Acquire) {
+            STORAGE_RUNNING => {}
+            STORAGE_CLOSING => bail!("storage is closing"),
+            STORAGE_CLOSED => bail!("storage is closed"),
+            state => bail!("storage has an invalid lifecycle state: {state}"),
+        }
+        if let Some(error) = self.background_error.lock().clone() {
+            bail!("storage background worker failed: {error}");
+        }
+        Ok(guard)
+    }
+
+    pub(crate) fn record_background_error(&self, worker: &str, error: &anyhow::Error) {
+        let mut background_error = self.background_error.lock();
+        if background_error.is_none() {
+            *background_error = Some(format!("{worker}: {error:#}"));
+        }
+    }
+
     pub(crate) fn next_sst_id(&self) -> usize {
         self.next_sst_id
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
@@ -457,6 +539,9 @@ impl LsmStorageInner {
         };
 
         let storage = Self {
+            operation_gate: RwLock::new(()),
+            lifecycle: AtomicU8::new(STORAGE_RUNNING),
+            background_error: Mutex::new(None),
             state: Arc::new(RwLock::new(Arc::new(state))),
             state_lock: Mutex::new(()),
             path: path.to_path_buf(),
@@ -476,6 +561,11 @@ impl LsmStorageInner {
     }
 
     pub fn sync(&self) -> Result<()> {
+        let _operation_guard = self.begin_operation()?;
+        self.sync_wal()
+    }
+
+    fn sync_wal(&self) -> Result<()> {
         self.state.read().memtable.sync_wal()
     }
 
@@ -491,6 +581,7 @@ impl LsmStorageInner {
     }
 
     pub(crate) fn get_with_ts(&self, key: &[u8], read_ts: u64) -> Result<Option<Bytes>> {
+        let _operation_guard = self.begin_operation()?;
         let snapshot = {
             let guard = self.state.read();
             Arc::clone(&guard)
@@ -566,6 +657,7 @@ impl LsmStorageInner {
     ///
     /// Serializable callers must validate before entering this low-level path.
     pub fn write_batch_inner<T: AsRef<[u8]>>(&self, batch: &[WriteBatchRecord<T>]) -> Result<u64> {
+        let _operation_guard = self.begin_operation()?;
         let _write_guard = self.mvcc().write_lock.lock();
         let ts = self.mvcc().latest_commit_ts() + 1;
 
@@ -777,6 +869,7 @@ impl LsmStorageInner {
     }
 
     pub fn new_txn(self: &Arc<Self>) -> Result<Arc<Transaction>> {
+        let _operation_guard = self.begin_operation()?;
         Ok(self.mvcc().new_txn(self.clone(), self.options.serializable))
     }
 
@@ -792,6 +885,7 @@ impl LsmStorageInner {
         upper: Bound<&[u8]>,
         read_ts: u64,
     ) -> Result<FusedIterator<LsmIterator>> {
+        let _operation_guard = self.begin_operation()?;
         // Hold a stable state snapshot for the lifetime of iterator construction,
         // but do not keep the global state lock while the scan is consumed.
         let snapshot = {
