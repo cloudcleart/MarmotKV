@@ -27,7 +27,7 @@ use crate::{
 };
 
 #[test]
-fn test_task1_merge_1() {
+fn test_two_merge_prefers_left_on_duplicate_keys() {
     let i1 = MockIterator::new(vec![
         (Bytes::from("a"), Bytes::from("1.1")),
         (Bytes::from("b"), Bytes::from("2.1")),
@@ -52,7 +52,7 @@ fn test_task1_merge_1() {
 }
 
 #[test]
-fn test_task1_merge_2() {
+fn test_two_merge_prefers_longer_left_input() {
     let i2 = MockIterator::new(vec![
         (Bytes::from("a"), Bytes::from("1.1")),
         (Bytes::from("b"), Bytes::from("2.1")),
@@ -77,7 +77,7 @@ fn test_task1_merge_2() {
 }
 
 #[test]
-fn test_task1_merge_3() {
+fn test_two_merge_interleaves_and_deduplicates() {
     let i2 = MockIterator::new(vec![
         (Bytes::from("a"), Bytes::from("1.1")),
         (Bytes::from("b"), Bytes::from("2.1")),
@@ -101,7 +101,7 @@ fn test_task1_merge_3() {
 }
 
 #[test]
-fn test_task1_merge_4() {
+fn test_two_merge_handles_one_empty_input() {
     let i2 = MockIterator::new(vec![]);
     let i1 = MockIterator::new(vec![
         (Bytes::from("b"), Bytes::from("2.2")),
@@ -135,7 +135,7 @@ fn test_task1_merge_4() {
 }
 
 #[test]
-fn test_task1_merge_5() {
+fn test_two_merge_handles_both_empty_inputs() {
     let i2 = MockIterator::new(vec![]);
     let i1 = MockIterator::new(vec![]);
     let mut iter = TwoMergeIterator::create(i1, i2).unwrap();
@@ -143,10 +143,11 @@ fn test_task1_merge_5() {
 }
 
 #[test]
-fn test_task2_storage_scan() {
+fn test_storage_scan_merges_memtables_and_ssts() {
     let dir = tempdir().unwrap();
-    let storage =
-        Arc::new(LsmStorageInner::open(&dir, LsmStorageOptions::default_for_week1_test()).unwrap());
+    let storage = Arc::new(
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap(),
+    );
     storage.put(b"1", b"233").unwrap();
     storage.put(b"2", b"2333").unwrap();
     storage.put(b"00", b"2333").unwrap();
@@ -219,10 +220,11 @@ fn test_task2_storage_scan() {
 }
 
 #[test]
-fn test_task3_storage_get() {
+fn test_storage_get_prefers_newest_source() {
     let dir = tempdir().unwrap();
-    let storage =
-        Arc::new(LsmStorageInner::open(&dir, LsmStorageOptions::default_for_week1_test()).unwrap());
+    let storage = Arc::new(
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap(),
+    );
     storage.put(b"1", b"233").unwrap();
     storage.put(b"2", b"2333").unwrap();
     storage.put(b"00", b"2333").unwrap();

@@ -117,13 +117,13 @@ git diff --check
 
 磁盘格式、恢复、并发关闭或 MVCC GC 改动还应增加“写入 → 关闭/崩溃边界 → 重新打开 → 验证”的集成测试，而不只测试内存状态。
 
-## 代码知识查询与写回
+## 代码知识查询
 
 仓库约定使用 `openwiki-code-reader` 工作流回答代码知识问题：
 
 1. 从 `openwiki/quickstart.md` 导航并搜索现有 Wiki。
 2. Wiki 足够时直接回答，不重复读取源码。
 3. Wiki 缺失或不完整时，按 `search_graph`、`trace_path`、`get_code_snippet`、`query_graph`、`get_architecture` 的顺序查询 codebase-memory-mcp。
-4. 图谱产生了稳定且可复用的新知识时，由插件的 `Stop` Hook 要求继续一轮，把知识手术式写回最相关的 OpenWiki 页面。
+4. 代码查询不会自动修改 OpenWiki；只有用户明确要求同步或维护文档时才执行更新。
 
-写回只接受有源码证据的架构、行为、工作流、不变量、格式、配置或测试知识；临时工作区状态、一次性错误、推测、秘密和已有内容不会进入 Wiki。Hook 只负责强制写回步骤，具体文档编辑仍由 Codex 在当前上下文中完成，避免机械追加未经整理的回答文本。
+OpenWiki 更新保持显式、可审查，不再通过 `Stop` Hook 自动触发。

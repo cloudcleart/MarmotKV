@@ -24,8 +24,8 @@ use crate::{
 };
 
 #[test]
-fn test_integration_leveled() {
-    test_integration(CompactionOptions::Leveled(LeveledCompactionOptions {
+fn test_wal_recovery_with_leveled_compaction() {
+    run_wal_recovery_test(CompactionOptions::Leveled(LeveledCompactionOptions {
         level_size_multiplier: 2,
         level0_file_num_compaction_trigger: 2,
         max_levels: 3,
@@ -34,8 +34,8 @@ fn test_integration_leveled() {
 }
 
 #[test]
-fn test_integration_tiered() {
-    test_integration(CompactionOptions::Tiered(TieredCompactionOptions {
+fn test_wal_recovery_with_tiered_compaction() {
+    run_wal_recovery_test(CompactionOptions::Tiered(TieredCompactionOptions {
         num_tiers: 3,
         max_size_amplification_percent: 200,
         size_ratio: 1,
@@ -45,17 +45,17 @@ fn test_integration_tiered() {
 }
 
 #[test]
-fn test_integration_simple() {
-    test_integration(CompactionOptions::Simple(SimpleLeveledCompactionOptions {
+fn test_wal_recovery_with_simple_compaction() {
+    run_wal_recovery_test(CompactionOptions::Simple(SimpleLeveledCompactionOptions {
         size_ratio_percent: 200,
         level0_file_num_compaction_trigger: 2,
         max_levels: 3,
     }));
 }
 
-fn test_integration(compaction_options: CompactionOptions) {
+fn run_wal_recovery_test(compaction_options: CompactionOptions) {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(compaction_options);
+    let mut options = LsmStorageOptions::default_for_compaction_test(compaction_options);
     options.enable_wal = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     for i in 0..=20 {

@@ -32,7 +32,7 @@ fn num_of_keys() -> usize {
 }
 
 #[test]
-fn test_task1_bloom_filter() {
+fn test_bloom_filter_membership() {
     let mut key_hashes = Vec::new();
     for idx in 0..num_of_keys() {
         let key = key_of(idx);
@@ -61,7 +61,7 @@ fn test_task1_bloom_filter() {
 }
 
 #[test]
-fn test_task2_sst_decode() {
+fn test_sst_bloom_metadata_round_trip() {
     let mut builder = SsTableBuilder::new(128);
     for idx in 0..num_of_keys() {
         let key = key_of(idx);
@@ -79,7 +79,7 @@ fn test_task2_sst_decode() {
 }
 
 #[test]
-fn test_task3_block_key_compression() {
+fn test_block_key_prefix_compression() {
     let mut builder = SsTableBuilder::new(128);
     for idx in 0..num_of_keys() {
         let key = key_of(idx);

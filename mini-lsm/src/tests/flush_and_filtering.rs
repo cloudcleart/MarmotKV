@@ -26,10 +26,11 @@ use crate::{
 };
 
 #[test]
-fn test_task1_storage_scan() {
+fn test_storage_scan_reads_flushed_ssts() {
     let dir = tempdir().unwrap();
-    let storage =
-        Arc::new(LsmStorageInner::open(&dir, LsmStorageOptions::default_for_week1_test()).unwrap());
+    let storage = Arc::new(
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap(),
+    );
     storage.put(b"0", b"2333333").unwrap();
     storage.put(b"00", b"2333333").unwrap();
     storage.put(b"4", b"23").unwrap();
@@ -80,10 +81,11 @@ fn test_task1_storage_scan() {
 }
 
 #[test]
-fn test_task1_storage_get() {
+fn test_storage_get_reads_flushed_ssts() {
     let dir = tempdir().unwrap();
-    let storage =
-        Arc::new(LsmStorageInner::open(&dir, LsmStorageOptions::default_for_week1_test()).unwrap());
+    let storage = Arc::new(
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap(),
+    );
     storage.put(b"0", b"2333333").unwrap();
     storage.put(b"00", b"2333333").unwrap();
     storage.put(b"4", b"23").unwrap();
@@ -132,9 +134,9 @@ fn test_task1_storage_get() {
 }
 
 #[test]
-fn test_task2_auto_flush() {
+fn test_auto_flush_when_memtable_limit_is_reached() {
     let dir = tempdir().unwrap();
-    let storage = MiniLsm::open(&dir, LsmStorageOptions::default_for_week1_day6_test()).unwrap();
+    let storage = MiniLsm::open(&dir, LsmStorageOptions::default_for_auto_flush_test()).unwrap();
 
     let value = "1".repeat(1024); // 1KB
 
@@ -151,10 +153,11 @@ fn test_task2_auto_flush() {
 }
 
 #[test]
-fn test_task3_sst_filter() {
+fn test_scan_filters_non_overlapping_ssts() {
     let dir = tempdir().unwrap();
-    let storage =
-        Arc::new(LsmStorageInner::open(&dir, LsmStorageOptions::default_for_week1_test()).unwrap());
+    let storage = Arc::new(
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap(),
+    );
 
     for i in 1..=10000 {
         if i % 1000 == 0 {

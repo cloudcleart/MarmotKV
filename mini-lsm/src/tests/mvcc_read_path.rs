@@ -26,9 +26,10 @@ use crate::{
 };
 
 #[test]
-fn test_task2_memtable_mvcc() {
+fn test_memtable_preserves_multiple_versions() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.enable_wal = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     storage.put(b"a", b"1").unwrap();
@@ -200,9 +201,10 @@ fn test_task2_memtable_mvcc() {
 }
 
 #[test]
-fn test_task2_lsm_iterator_mvcc() {
+fn test_lsm_iterator_applies_snapshot_visibility() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.enable_wal = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     storage.put(b"a", b"1").unwrap();
@@ -330,7 +332,7 @@ fn test_task2_lsm_iterator_mvcc() {
 }
 
 #[test]
-fn test_task3_sst_ts() {
+fn test_sstable_preserves_timestamps() {
     let mut builder = SsTableBuilder::new(16);
     builder.add(KeySlice::for_testing_from_slice_with_ts(b"11", 1), b"11");
     builder.add(KeySlice::for_testing_from_slice_with_ts(b"22", 2), b"22");

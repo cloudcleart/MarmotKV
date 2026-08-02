@@ -24,9 +24,10 @@ use crate::{
 };
 
 #[test]
-fn test_serializable_1() {
+fn test_serializable_detects_read_write_conflict() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.serializable = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     storage.put(b"key1", b"1").unwrap();
@@ -43,9 +44,10 @@ fn test_serializable_1() {
 }
 
 #[test]
-fn test_serializable_2() {
+fn test_serializable_allows_blind_writes() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.serializable = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     let txn1 = storage.new_txn().unwrap();
@@ -58,9 +60,10 @@ fn test_serializable_2() {
 }
 
 #[test]
-fn test_serializable_3_ts_range() {
+fn test_serializable_ignores_conflicts_before_read_timestamp() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.serializable = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     storage.put(b"key1", b"1").unwrap();
@@ -77,9 +80,10 @@ fn test_serializable_3_ts_range() {
 }
 
 #[test]
-fn test_serializable_4_scan() {
+fn test_serializable_scan_detects_conflict() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.serializable = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     storage.put(b"key1", b"1").unwrap();
@@ -100,9 +104,10 @@ fn test_serializable_4_scan() {
 }
 
 #[test]
-fn test_serializable_5_read_only() {
+fn test_serializable_read_only_transaction_commits() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.serializable = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     storage.put(b"key1", b"1").unwrap();

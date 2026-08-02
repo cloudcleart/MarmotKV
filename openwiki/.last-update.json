@@ -1,6 +1,6 @@
 {
   "command": "update",
-  "gitHead": "1dd726920df5d121970138f66880977fa756487e",
-  "updatedAt": "2026-07-30T16:32:27Z",
-  "model": "claude-code"
+  "gitHead": "7988e61cc0c523cead1a46bece56b82778fc2bec",
+  "updatedAt": "2026-08-02T14:00:30Z",
+  "model": "codex"
 }

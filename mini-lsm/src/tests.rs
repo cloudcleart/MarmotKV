@@ -1,24 +1,23 @@
-//! DO NOT MODIFY -- Mini-LSM tests modules
-//! This file will be automatically rewritten by the copy-test command.
+//! Mini-LSM tests grouped by storage-engine functionality.
 
+mod block_format;
+mod bloom_and_key_compression;
+mod compaction_filter;
+mod compaction_integration;
+mod flush_and_filtering;
+mod full_compaction;
 mod harness;
+mod iterator_basics;
 mod lifecycle;
-mod week1_day1;
-mod week1_day2;
-mod week1_day3;
-mod week1_day4;
-mod week1_day5;
-mod week1_day6;
-mod week1_day7;
-mod week2_day1;
-mod week2_day2;
-mod week2_day3;
-mod week2_day5;
-mod week2_day6;
-mod week3_day1;
-mod week3_day2;
-mod week3_day3;
-mod week3_day4;
-mod week3_day5;
-mod week3_day6;
-mod week3_day7;
+mod memtable_storage;
+mod mvcc_read_path;
+mod read_path;
+mod serializable_transactions;
+mod simple_leveled_compaction;
+mod sstable;
+mod tiered_compaction;
+mod transactions;
+mod versioned_compaction;
+mod versioned_sstable;
+mod wal_recovery;
+mod watermark_and_gc;

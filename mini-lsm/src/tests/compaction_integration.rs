@@ -27,8 +27,8 @@ use crate::{
 };
 
 #[test]
-fn test_integration_leveled() {
-    test_integration(CompactionOptions::Leveled(LeveledCompactionOptions {
+fn test_leveled_compaction_persists_after_reopen() {
+    run_compaction_persistence_test(CompactionOptions::Leveled(LeveledCompactionOptions {
         level_size_multiplier: 2,
         level0_file_num_compaction_trigger: 2,
         max_levels: 3,
@@ -37,8 +37,8 @@ fn test_integration_leveled() {
 }
 
 #[test]
-fn test_integration_tiered() {
-    test_integration(CompactionOptions::Tiered(TieredCompactionOptions {
+fn test_tiered_compaction_persists_after_reopen() {
+    run_compaction_persistence_test(CompactionOptions::Tiered(TieredCompactionOptions {
         num_tiers: 3,
         max_size_amplification_percent: 200,
         size_ratio: 1,
@@ -48,8 +48,8 @@ fn test_integration_tiered() {
 }
 
 #[test]
-fn test_integration_simple() {
-    test_integration(CompactionOptions::Simple(SimpleLeveledCompactionOptions {
+fn test_simple_compaction_persists_after_reopen() {
+    run_compaction_persistence_test(CompactionOptions::Simple(SimpleLeveledCompactionOptions {
         size_ratio_percent: 200,
         level0_file_num_compaction_trigger: 2,
         max_levels: 3,
@@ -70,7 +70,8 @@ fn test_multiple_compacted_ssts_leveled() {
         base_level_size_mb: 2,
     });
 
-    let lsm_storage_options = LsmStorageOptions::default_for_week2_test(compaction_options.clone());
+    let lsm_storage_options =
+        LsmStorageOptions::default_for_compaction_test(compaction_options.clone());
 
     let dir = tempdir().unwrap();
     let storage = MiniLsm::open(&dir, lsm_storage_options).unwrap();
@@ -104,7 +105,7 @@ fn test_multiple_compacted_ssts_leveled() {
 
     let storage = MiniLsm::open(
         &dir,
-        LsmStorageOptions::default_for_week2_test(compaction_options.clone()),
+        LsmStorageOptions::default_for_compaction_test(compaction_options.clone()),
     )
     .unwrap();
 
@@ -114,11 +115,11 @@ fn test_multiple_compacted_ssts_leveled() {
     }
 }
 
-fn test_integration(compaction_options: CompactionOptions) {
+fn run_compaction_persistence_test(compaction_options: CompactionOptions) {
     let dir = tempdir().unwrap();
     let storage = MiniLsm::open(
         &dir,
-        LsmStorageOptions::default_for_week2_test(compaction_options.clone()),
+        LsmStorageOptions::default_for_compaction_test(compaction_options.clone()),
     )
     .unwrap();
     for i in 0..=20 {
@@ -148,7 +149,7 @@ fn test_integration(compaction_options: CompactionOptions) {
 
     let storage = MiniLsm::open(
         &dir,
-        LsmStorageOptions::default_for_week2_test(compaction_options.clone()),
+        LsmStorageOptions::default_for_compaction_test(compaction_options.clone()),
     )
     .unwrap();
     assert_eq!(&storage.get(b"0").unwrap().unwrap()[..], b"v20".as_slice());

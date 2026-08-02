@@ -46,6 +46,7 @@ impl Watermark {
         }
     }
 
+    #[cfg(test)]
     pub fn num_retained_snapshots(&self) -> usize {
         self.readers.len()
     }

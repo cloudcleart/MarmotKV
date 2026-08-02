@@ -23,9 +23,10 @@ use crate::{
 };
 
 #[test]
-fn test_task3_compaction_integration() {
+fn test_full_compaction_splits_large_versioned_output() {
     let dir = tempdir().unwrap();
-    let mut options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let mut options =
+        LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     options.enable_wal = true;
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     #[allow(clippy::let_unit_value)]

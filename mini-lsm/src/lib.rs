@@ -12,18 +12,40 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub mod block;
-pub mod compact;
-pub mod debug;
-pub mod iterators;
-pub mod key;
-pub mod lsm_iterator;
-pub mod lsm_storage;
-pub mod manifest;
-pub mod mem_table;
-pub mod mvcc;
-pub mod table;
-pub mod wal;
+mod block;
+mod compact;
+mod debug;
+mod iterators;
+mod key;
+mod lsm_iterator;
+mod lsm_storage;
+mod manifest;
+mod mem_table;
+mod mvcc;
+mod table;
+mod wal;
+
+pub use compact::{
+    CompactionOptions, LeveledCompactionOptions, SimpleLeveledCompactionOptions,
+    TieredCompactionOptions,
+};
+pub use iterators::StorageIterator;
+pub use lsm_storage::{CompactionFilter, LsmStorageOptions, MiniLsm, WriteBatchRecord};
+pub use mvcc::txn::{Transaction, TxnIterator};
+
+/// Unstable implementation details used by the bundled development tools.
+///
+/// Items in this module are not part of Mini-LSM's stable public API.
+#[doc(hidden)]
+pub mod internal {
+    pub use crate::compact::{
+        LeveledCompactionController, SimpleLeveledCompactionController, TieredCompactionController,
+    };
+    pub use crate::key::KeyBytes;
+    pub use crate::lsm_storage::LsmStorageState;
+    pub use crate::mem_table::MemTable;
+    pub use crate::table::SsTable;
+}
 
 #[cfg(test)]
 mod tests;

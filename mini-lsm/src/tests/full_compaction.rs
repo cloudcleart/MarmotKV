@@ -14,10 +14,12 @@
 
 use std::{ops::Bound, path::Path, sync::Arc};
 
-use self::harness::{check_iter_result_by_key, check_lsm_iter_result_by_key, sync};
+use self::harness::{
+    check_iter_result_by_key, check_lsm_iter_result_by_key, construct_merge_iterator_over_storage,
+    sync,
+};
 use bytes::Bytes;
 use tempfile::tempdir;
-use week2_day1::harness::construct_merge_iterator_over_storage;
 
 use super::*;
 use crate::{
@@ -28,11 +30,12 @@ use crate::{
 };
 
 #[test]
-fn test_task1_full_compaction() {
-    // We do not use LSM iterator in this test because it's implemented as part of task 3
+fn test_full_compaction_merges_l0_into_level() {
+    // Use the raw merge iterator here so the compaction result is checked independently.
     let dir = tempdir().unwrap();
-    let storage =
-        Arc::new(LsmStorageInner::open(&dir, LsmStorageOptions::default_for_week1_test()).unwrap());
+    let storage = Arc::new(
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap(),
+    );
     #[allow(clippy::let_unit_value)]
     let _txn = storage.new_txn().unwrap();
     storage.put(b"0", b"v1").unwrap();
@@ -168,7 +171,7 @@ fn generate_concat_sst(
 }
 
 #[test]
-fn test_task2_concat_iterator() {
+fn test_concat_iterator_over_non_overlapping_ssts() {
     let dir = tempdir().unwrap();
     let mut sstables = Vec::new();
     for i in 1..=10 {
@@ -204,10 +207,11 @@ fn test_task2_concat_iterator() {
 }
 
 #[test]
-fn test_task3_integration() {
+fn test_reads_after_repeated_full_compaction() {
     let dir = tempdir().unwrap();
-    let storage =
-        Arc::new(LsmStorageInner::open(&dir, LsmStorageOptions::default_for_week1_test()).unwrap());
+    let storage = Arc::new(
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap(),
+    );
     storage.put(b"0", b"2333333").unwrap();
     storage.put(b"00", b"2333333").unwrap();
     storage.put(b"4", b"23").unwrap();

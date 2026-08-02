@@ -24,7 +24,7 @@ use crate::{
 use super::harness::{check_iter_result_by_key, construct_merge_iterator_over_storage};
 
 #[test]
-fn test_task1_watermark() {
+fn test_watermark_tracks_oldest_reader() {
     let mut watermark = Watermark::new();
     watermark.add_reader(0);
     for i in 1..=1000 {
@@ -62,9 +62,9 @@ fn test_task1_watermark() {
 }
 
 #[test]
-fn test_task2_snapshot_watermark() {
+fn test_snapshot_lifecycle_updates_watermark() {
     let dir = tempdir().unwrap();
-    let options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let options = LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     let txn1 = storage.new_txn().unwrap();
     let txn2 = storage.new_txn().unwrap();
@@ -83,9 +83,9 @@ fn test_task2_snapshot_watermark() {
 }
 
 #[test]
-fn test_task3_mvcc_compaction() {
+fn test_compaction_gc_respects_watermark() {
     let dir = tempdir().unwrap();
-    let options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let options = LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     let snapshot0 = storage.new_txn().unwrap();
     storage

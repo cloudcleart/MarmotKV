@@ -45,6 +45,7 @@ impl SsTableIterator {
     }
 
     /// Seek to the first key-value pair in the first data block.
+    #[cfg(test)]
     pub fn seek_to_first(&mut self) -> Result<()> {
         let (blk_idx, blk_iter) = Self::seek_to_first_inner(&self.table)?;
         self.blk_idx = blk_idx;
@@ -80,6 +81,7 @@ impl SsTableIterator {
     /// Seek to the first key-value pair which >= `key`.
     /// Note: You probably want to review the handout for detailed explanation when implementing
     /// this function.
+    #[cfg(test)]
     pub fn seek_to_key(&mut self, key: KeySlice) -> Result<()> {
         let (blk_idx, blk_iter) = Self::seek_to_key_inner(&self.table, key)?;
         self.blk_idx = blk_idx;

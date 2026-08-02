@@ -104,7 +104,7 @@ pub struct LsmStorageOptions {
 }
 
 impl LsmStorageOptions {
-    pub fn default_for_week1_test() -> Self {
+    pub fn default_for_no_compaction_test() -> Self {
         Self {
             block_size: 4096,
             target_sst_size: 2 << 20,
@@ -115,7 +115,7 @@ impl LsmStorageOptions {
         }
     }
 
-    pub fn default_for_week1_day6_test() -> Self {
+    pub fn default_for_auto_flush_test() -> Self {
         Self {
             block_size: 4096,
             target_sst_size: 2 << 20,
@@ -126,7 +126,7 @@ impl LsmStorageOptions {
         }
     }
 
-    pub fn default_for_week2_test(compaction_options: CompactionOptions) -> Self {
+    pub fn default_for_compaction_test(compaction_options: CompactionOptions) -> Self {
         Self {
             block_size: 4096,
             target_sst_size: 1 << 20, // 1MB
@@ -169,13 +169,13 @@ pub enum CompactionFilter {
 /// A thin wrapper for `LsmStorageInner` and the user interface for MiniLSM.
 pub struct MiniLsm {
     pub(crate) inner: Arc<LsmStorageInner>,
-    /// Notifies the L0 flush thread to stop working. (In week 1 day 6)
+    /// Notifies the L0 flush thread to stop working.
     flush_notifier: crossbeam_channel::Sender<()>,
-    /// The handle for the flush thread. (In week 1 day 6)
+    /// The handle for the flush thread.
     flush_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// Notifies the compaction thread to stop working. (In week 2)
+    /// Notifies the compaction thread to stop working.
     compaction_notifier: crossbeam_channel::Sender<()>,
-    /// The handle for the compaction thread. (In week 2)
+    /// The handle for the compaction thread.
     compaction_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Stores the final shutdown error so repeated `close` calls are deterministic.
     shutdown_error: Mutex<Option<String>>,

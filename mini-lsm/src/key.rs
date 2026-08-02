@@ -23,13 +23,12 @@ pub type KeyVec = Key<Vec<u8>>;
 pub type KeyBytes = Key<Bytes>;
 
 /// For testing purpose, should not use anywhere in your implementation.
+#[cfg(test)]
 pub const TS_ENABLED: bool = true;
 
 /// Temporary, should remove after implementing full week 3 day 1 + 2.
 pub const TS_DEFAULT: u64 = 0;
 
-pub const TS_MAX: u64 = u64::MAX;
-pub const TS_MIN: u64 = u64::MIN;
 pub const TS_RANGE_BEGIN: u64 = u64::MAX;
 pub const TS_RANGE_END: u64 = u64::MIN;
 

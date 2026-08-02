@@ -24,9 +24,9 @@ use crate::{
 };
 
 #[test]
-fn test_txn_integration() {
+fn test_transaction_snapshot_isolation_and_local_writes() {
     let dir = tempdir().unwrap();
-    let options = LsmStorageOptions::default_for_week2_test(CompactionOptions::NoCompaction);
+    let options = LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     let txn1 = storage.new_txn().unwrap();
     let txn2 = storage.new_txn().unwrap();

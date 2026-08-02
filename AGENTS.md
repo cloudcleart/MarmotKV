@@ -43,6 +43,6 @@ Follow this order:
 1. Read `openwiki/quickstart.md` and search the relevant OpenWiki pages.
 2. If OpenWiki fully answers the question, answer from it and link the canonical page.
 3. If OpenWiki is missing or incomplete, use codebase-memory-mcp graph tools in the priority order defined above, then summarize the code evidence.
-4. When graph discovery produces durable knowledge that was missing from OpenWiki, complete the plugin-enforced OpenWiki writeback before ending the turn.
+4. Do not automatically modify OpenWiki after code lookup; update it only when the user explicitly requests documentation synchronization or maintenance.
 
 Do not write temporary debugging state, speculation, secrets, or duplicate content into OpenWiki.

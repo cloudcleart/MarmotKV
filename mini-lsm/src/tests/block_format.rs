@@ -37,7 +37,7 @@ fn test_block_build_full() {
 }
 
 #[test]
-fn test_block_build_large_1() {
+fn test_block_accepts_oversized_first_entry() {
     let mut builder = BlockBuilder::new(16);
     assert!(builder.add(
         KeySlice::for_testing_from_slice_no_ts(b"11"),
@@ -47,7 +47,7 @@ fn test_block_build_large_1() {
 }
 
 #[test]
-fn test_block_build_large_2() {
+fn test_block_rejects_oversized_entry_after_first() {
     let mut builder = BlockBuilder::new(16);
     assert!(builder.add(KeySlice::for_testing_from_slice_no_ts(b"11"), b"1"));
     assert!(!builder.add(

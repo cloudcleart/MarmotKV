@@ -20,14 +20,13 @@ use std::sync::Arc;
 
 use bytes::{Buf, BufMut, BytesMut};
 use clap::Parser;
-use mini_lsm_wrapper::compact::{
-    LeveledCompactionController, LeveledCompactionOptions, SimpleLeveledCompactionController,
-    SimpleLeveledCompactionOptions, TieredCompactionController, TieredCompactionOptions,
+use mini_lsm_wrapper::internal::{
+    KeyBytes, LeveledCompactionController, LsmStorageState, MemTable,
+    SimpleLeveledCompactionController, SsTable, TieredCompactionController,
 };
-use mini_lsm_wrapper::key::KeyBytes;
-use mini_lsm_wrapper::lsm_storage::LsmStorageState;
-use mini_lsm_wrapper::mem_table::MemTable;
-use mini_lsm_wrapper::table::SsTable;
+use mini_lsm_wrapper::{
+    LeveledCompactionOptions, SimpleLeveledCompactionOptions, TieredCompactionOptions,
+};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]

@@ -28,7 +28,7 @@ use crate::{
 use super::harness::{MockIterator, check_iter_result_by_key, expect_iter_error};
 
 #[test]
-fn test_task1_memtable_iter() {
+fn test_memtable_iterator_bounds() {
     use std::ops::Bound;
     let memtable = MemTable::create(0);
     memtable.for_testing_put_slice(b"key1", b"value1").unwrap();
@@ -78,7 +78,7 @@ fn test_task1_memtable_iter() {
 }
 
 #[test]
-fn test_task1_empty_memtable_iter() {
+fn test_empty_memtable_iterator() {
     use std::ops::Bound;
     let memtable = MemTable::create(0);
     {
@@ -98,7 +98,7 @@ fn test_task1_empty_memtable_iter() {
 }
 
 #[test]
-fn test_task2_merge_1() {
+fn test_merge_iterator_prefers_earlier_source_for_duplicates() {
     let i1 = MockIterator::new(vec![
         (Bytes::from("a"), Bytes::from("1.1")),
         (Bytes::from("b"), Bytes::from("2.1")),
@@ -149,7 +149,7 @@ fn test_task2_merge_1() {
 }
 
 #[test]
-fn test_task2_merge_2() {
+fn test_merge_iterator_orders_disjoint_sources() {
     let i1 = MockIterator::new(vec![
         (Bytes::from("a"), Bytes::from("1.1")),
         (Bytes::from("b"), Bytes::from("2.1")),
@@ -204,7 +204,7 @@ fn test_task2_merge_2() {
 }
 
 #[test]
-fn test_task2_merge_empty() {
+fn test_merge_iterator_handles_empty_sources() {
     let mut iter = MergeIterator::<MockIterator>::create(vec![]);
     check_iter_result_by_key(&mut iter, vec![]);
 
@@ -226,7 +226,7 @@ fn test_task2_merge_empty() {
 }
 
 #[test]
-fn test_task2_merge_error() {
+fn test_merge_iterator_propagates_errors() {
     let mut iter = MergeIterator::<MockIterator>::create(vec![]);
     check_iter_result_by_key(&mut iter, vec![]);
 
@@ -253,7 +253,7 @@ fn test_task2_merge_error() {
 }
 
 #[test]
-fn test_task3_fused_iterator() {
+fn test_fused_iterator_stays_invalid_after_exhaustion() {
     let iter = MockIterator::new(vec![]);
     let mut fused_iter = FusedIterator::new(iter);
     assert!(!fused_iter.is_valid());
@@ -278,10 +278,14 @@ fn test_task3_fused_iterator() {
 }
 
 #[test]
-fn test_task4_integration() {
+fn test_storage_scan_across_memtables() {
     let dir = tempdir().unwrap();
     let storage = Arc::new(
-        LsmStorageInner::open(dir.path(), LsmStorageOptions::default_for_week1_test()).unwrap(),
+        LsmStorageInner::open(
+            dir.path(),
+            LsmStorageOptions::default_for_no_compaction_test(),
+        )
+        .unwrap(),
     );
     storage.put(b"1", b"233").unwrap();
     storage.put(b"2", b"2333").unwrap();

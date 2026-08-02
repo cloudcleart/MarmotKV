@@ -24,7 +24,7 @@ use crate::lsm_storage::{CompactionFilter, LsmStorageOptions, MiniLsm};
 #[test]
 fn test_close_is_terminal_and_idempotent() {
     let dir = tempdir().unwrap();
-    let options = LsmStorageOptions::default_for_week1_test();
+    let options = LsmStorageOptions::default_for_no_compaction_test();
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     storage.put(b"persisted", b"value").unwrap();
 
@@ -65,7 +65,7 @@ fn test_close_is_terminal_and_idempotent() {
 #[test]
 fn test_drop_persists_memtable_without_wal() {
     let dir = tempdir().unwrap();
-    let options = LsmStorageOptions::default_for_week1_test();
+    let options = LsmStorageOptions::default_for_no_compaction_test();
 
     {
         let storage = MiniLsm::open(&dir, options.clone()).unwrap();
@@ -84,7 +84,7 @@ fn test_drop_persists_memtable_without_wal() {
 #[test]
 fn test_close_waits_for_in_flight_writes() {
     let dir = tempdir().unwrap();
-    let options = LsmStorageOptions::default_for_week1_test();
+    let options = LsmStorageOptions::default_for_no_compaction_test();
     let storage = MiniLsm::open(&dir, options.clone()).unwrap();
     let successful_writes = Arc::new(AtomicUsize::new(0));
     let close_requested = Arc::new(AtomicBool::new(false));

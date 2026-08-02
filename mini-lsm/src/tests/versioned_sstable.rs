@@ -23,7 +23,7 @@ use crate::table::{FileObject, SsTable, SsTableBuilder, SsTableIterator};
 use super::harness::{check_iter_result_by_key_and_ts, generate_sst_with_ts};
 
 #[test]
-fn test_sst_build_multi_version_simple() {
+fn test_sst_build_accepts_multiple_versions_of_one_key() {
     let mut builder = SsTableBuilder::new(16);
     builder.add(
         KeySlice::for_testing_from_slice_with_ts(b"233", 233),
@@ -49,7 +49,7 @@ fn generate_test_data() -> Vec<((Bytes, u64), Bytes)> {
 }
 
 #[test]
-fn test_sst_build_multi_version_hard() {
+fn test_sst_iterator_preserves_key_versions_and_timestamps() {
     let dir = tempdir().unwrap();
     let data = generate_test_data();
     generate_sst_with_ts(1, dir.path().join("1.sst"), data.clone(), None);
