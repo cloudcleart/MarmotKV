@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 516" width="1180" height="516" role="img" aria-label="MarmotKV architecture diagram">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 480" width="1180" height="480" role="img" aria-label="MarmotKV architecture diagram">
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -14,7 +14,6 @@
       .zone-label { font-size: 11px; font-weight: 500; fill: #8a847a; letter-spacing: 0.03em; }
       .dark-title { font-size: 14px; font-weight: 600; fill: #faf9f5; }
       .dark-sub { font-size: 11.5px; fill: #c8c2b7; }
-      .foot { font-size: 11px; fill: #8c867c; }
     </style>
 
     <marker id="arrow" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
@@ -26,7 +25,7 @@
   </defs>
 
   <!-- Warm paper canvas -->
-  <rect x="0.5" y="0.5" width="1179" height="515" rx="16" fill="#faf9f5" stroke="#e6e1d6" stroke-width="1" />
+  <rect x="0.5" y="0.5" width="1179" height="479" rx="16" fill="#faf9f5" stroke="#e6e1d6" stroke-width="1" />
 
   <!-- Editorial Header with MarmotKV Emblem -->
   <g transform="translate(48, 22) scale(0.117)">
@@ -141,9 +140,4 @@
   <text x="1050" y="384" text-anchor="middle" class="sans dark-title">On-Disk Store</text>
   <text x="1050" y="403" text-anchor="middle" class="sans dark-sub">WAL · L0→Ln · MANIFEST</text>
   <text x="1050" y="420" text-anchor="middle" class="mono" font-size="10" fill="#a69f94">Atomic Crash Replay</text>
-
-  <!-- ==================== CALM EDITORIAL FOOTER ==================== -->
-  <line x1="48" y1="472" x2="1132" y2="472" stroke="#eae5da" stroke-width="1" />
-  <text x="48" y="495" class="mono foot">Lifecycle state machine: Running → Closing → Closed · Atomic Arc snapshot handoff</text>
-  <text x="1132" y="495" text-anchor="end" class="mono foot">mini-lsm/src</text>
 </svg>
