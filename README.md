@@ -1,22 +1,25 @@
-# Mini LSM
+<h1><img src="diagrams/marmotkv-logo.svg" alt="MarmotKV logo" width="38" height="38" align="absmiddle" />&nbsp;&nbsp;MarmotKV</h1>
 
-A standalone Rust implementation of an embedded LSM-tree key-value storage engine.
+A standalone Rust implementation of an embedded LSM-tree key-value storage engine
+with MVCC, multi-strategy compaction, batch crash recovery, and graceful shutdown.
 
-## Project origin
+> **Upstream attribution**: Derived from [skyzh/mini-lsm](https://github.com/skyzh/mini-lsm),
+> the Mini-LSM project created by Alex Chi (`skyzh`). This repository reorganizes,
+> completes, and streamlines the engine with full compaction strategies, MVCC
+> transactions, graceful shutdown lifecycle management, and unified test suites.
 
-This project is derived from [skyzh/mini-lsm](https://github.com/skyzh/mini-lsm),
-the Mini-LSM teaching project created by Alex Chi. This repository reorganizes,
-completes, and streamlines the original code for continued learning and development.
+## Architecture
+
+![MarmotKV architecture](diagrams/architecture.svg)
 
 ## Features
 
-- Concurrent skip-list memtables
-- WAL and manifest-based recovery
-- Block-based SST files with checksums, prefix compression, and Bloom filters
-- Simple leveled, dynamic leveled, and tiered compaction
-- MVCC snapshot reads, transactions, watermark-based garbage collection, and optional serializable validation
+- **Storage Format & Read Path**: Lock-free skip-list memtables, prefix-compressed SST data blocks with binary-search offsets, FarmHash Bloom filters, block cache, per-block/metadata CRC32 checksums, and multi-way merge/concat iterators.
+- **Multi-Strategy Compaction**: Unified `CompactionController` supporting Simple Leveled, Dynamic Leveled, and Tiered compaction, watermark-aware version pruning, tombstone cleanup, prefix compaction filters, and an offline compaction simulator.
+- **MVCC & Transactions**: Snapshot isolation via monotonic commit/read timestamps, local write-set read-your-writes, watermark-driven safe GC, and optional Serializable optimistic conflict validation.
+- **Crash Recovery & Graceful Lifecycle**: Atomic batch WAL (`length + payload + CRC32`) and `MANIFEST` (`JSON + CRC32`) replay, `Arc` state snapshot handoff for lock-free reads, and an explicit `Running → Closing → Closed` shutdown state machine.
 
-## Build and test
+## Build and Test
 
 ```bash
 cargo build
@@ -45,8 +48,8 @@ Run the compaction strategy simulator:
 cargo run --bin compaction-simulator -- leveled
 ```
 
-The implementation is located in `mini-lsm/src`. Tests remain alongside the source under
-`mini-lsm/src/tests`.
+The engine implementation lives under `mini-lsm/src`, with integration and unit
+tests under `mini-lsm/src/tests`.
 
 ## License
 

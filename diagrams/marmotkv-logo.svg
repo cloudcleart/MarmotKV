@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="MarmotKV logo">
+  <!-- Circular warm-paper emblem (transparent outside circle for GitHub light & dark mode) -->
+  <circle cx="128" cy="128" r="118" fill="#FAF9F5" stroke="#DFD9CC" stroke-width="2.5"/>
+
+  <!-- Geometric side-profile upright sentinel marmot (facing right, paired with Kestrel) -->
+  <circle cx="132" cy="62" r="9" fill="#1F1E1C"/>
+  <path d="M 88 146
+           C 88 120, 96 96, 112 78
+           C 122 66, 134 60, 147 62
+           C 159 64, 166 72, 167 82
+           C 167 88, 162 93, 155 95
+           C 161 102, 164 112, 162 122
+           C 160 128, 154 132, 148 132
+           C 151 137, 152 142, 152 146 Z" fill="#1F1E1C"/>
+  <circle cx="151" cy="75" r="3.8" fill="#FAF9F5"/>
+  <path d="M 142 113 C 149 113, 154 117, 154 122" fill="none" stroke="#FAF9F5" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Ground horizon line -->
+  <line x1="66" y1="146" x2="190" y2="146" stroke="#1F1E1C" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- 3 progressively wider LSM-Tree compaction strata bars -->
+  <rect x="92" y="158" width="72" height="12" rx="6" fill="#7EA38C"/>
+  <rect x="76" y="177" width="104" height="12" rx="6" fill="#C99A4E"/>
+  <rect x="60" y="196" width="136" height="12" rx="6" fill="#1F1E1C" opacity="0.82"/>
+</svg>

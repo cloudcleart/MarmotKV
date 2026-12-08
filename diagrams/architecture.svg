@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 516" width="1180" height="516" role="img" aria-label="MarmotKV architecture diagram">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 600; fill: #1f1e1c; letter-spacing: -0.015em; }
+      .subtitle { font-size: 13px; font-weight: 400; fill: #736e66; }
+      .kicker { font-size: 10.5px; font-weight: 500; fill: #8c867c; letter-spacing: 0.08em; }
+      .node-title { font-size: 14px; font-weight: 600; fill: #1f1e1c; }
+      .node-sub { font-size: 11.5px; font-weight: 400; fill: #69645c; }
+      .cli-title { font-size: 13px; font-weight: 600; fill: #2c2a27; }
+      .cli-sub { font-size: 11px; fill: #7a746b; }
+      .edge { font-size: 11px; font-weight: 500; fill: #787268; }
+      .zone-label { font-size: 11px; font-weight: 500; fill: #8a847a; letter-spacing: 0.03em; }
+      .dark-title { font-size: 14px; font-weight: 600; fill: #faf9f5; }
+      .dark-sub { font-size: 11.5px; fill: #c8c2b7; }
+      .foot { font-size: 11px; fill: #8c867c; }
+    </style>
+
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1.5 2 L 8.5 5 L 1.5 8 z" fill="#787268" />
+    </marker>
+    <marker id="arrow-ochre" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1.5 2 L 8.5 5 L 1.5 8 z" fill="#b8883c" />
+    </marker>
+  </defs>
+
+  <!-- Warm paper canvas -->
+  <rect x="0.5" y="0.5" width="1179" height="515" rx="16" fill="#faf9f5" stroke="#e6e1d6" stroke-width="1" />
+
+  <!-- Editorial Header with MarmotKV Emblem -->
+  <g transform="translate(48, 22) scale(0.117)">
+    <circle cx="128" cy="128" r="118" fill="#FAF9F5" stroke="#DFD9CC" stroke-width="8"/>
+    <circle cx="132" cy="62" r="9" fill="#1F1E1C"/>
+    <path d="M 88 146 C 88 120, 96 96, 112 78 C 122 66, 134 60, 147 62 C 159 64, 166 72, 167 82 C 167 88, 162 93, 155 95 C 161 102, 164 112, 162 122 C 160 128, 154 132, 148 132 C 151 137, 152 142, 152 146 Z" fill="#1F1E1C"/>
+    <circle cx="151" cy="75" r="4.5" fill="#FAF9F5"/>
+    <path d="M 142 113 C 149 113, 154 117, 154 122" fill="none" stroke="#FAF9F5" stroke-width="4.5" stroke-linecap="round"/>
+    <line x1="66" y1="146" x2="190" y2="146" stroke="#1F1E1C" stroke-width="6" stroke-linecap="round"/>
+    <rect x="92" y="158" width="72" height="12" rx="6" fill="#7EA38C"/>
+    <rect x="76" y="177" width="104" height="12" rx="6" fill="#C99A4E"/>
+    <rect x="60" y="196" width="136" height="12" rx="6" fill="#1F1E1C" opacity="0.82"/>
+  </g>
+  <text x="88" y="44" class="sans title">MarmotKV</text>
+  <text x="200" y="44" class="sans subtitle">Embedded Rust LSM-Tree storage engine with MVCC &amp; multi-strategy compaction</text>
+  <text x="1132" y="43" text-anchor="end" class="mono kicker">RUST · MVCC · LSM-TREE</text>
+  <line x1="48" y1="64" x2="1132" y2="64" stroke="#eae5da" stroke-width="1" />
+
+  <!-- ==================== STORAGE ENGINE ENCLOSURE (soft warm sand) ==================== -->
+  <rect x="254" y="330" width="648" height="114" rx="14" fill="#f2efe7" stroke="#d5cfc2" stroke-width="1.1" stroke-dasharray="5 4" />
+  <text x="886" y="348" text-anchor="end" class="sans zone-label">Storage &amp; Compaction Core (Arc Snapshot)</text>
+
+  <!-- ==================== ROW 1: WRITE PATH -> MVCC & TXN <-> WATERMARK ==================== -->
+  <!-- Write / Txn API -->
+  <rect x="48" y="114" width="138" height="52" rx="10" fill="#ffffff" stroke="#d5cfc2" stroke-width="1.1" />
+  <text x="117" y="137" text-anchor="middle" class="sans cli-title">Write &amp; Txn</text>
+  <text x="117" y="154" text-anchor="middle" class="mono cli-sub">put · batch · txn</text>
+
+  <!-- Write -> MVCC -->
+  <line x1="186" y1="140" x2="250" y2="140" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- MVCC & Transactions (Muted ochre tint, center x=362) -->
+  <rect x="254" y="104" width="216" height="72" rx="12" fill="#f7efe2" stroke="#c99a4e" stroke-width="1.3" />
+  <text x="362" y="135" text-anchor="middle" class="sans node-title">MVCC &amp; Transactions</text>
+  <text x="362" y="155" text-anchor="middle" class="sans node-sub" fill="#6b5636">Snapshot · Serializable · TS</text>
+
+  <!-- Curved loop: MVCC <-> Watermark & Lifecycle -->
+  <path d="M 470 126 Q 530 102 588 126" fill="none" stroke="#b8883c" stroke-width="1.35" marker-end="url(#arrow-ochre)" />
+  <text x="530" y="108" text-anchor="middle" class="sans edge" fill="#996e2c">Active Read TS</text>
+
+  <path d="M 588 154 Q 530 178 470 154" fill="none" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="530" y="179" text-anchor="middle" class="sans edge">Safe GC Watermark</text>
+
+  <!-- Watermark & Lifecycle (dashed environment/control node) -->
+  <rect x="592" y="106" width="212" height="68" rx="12" fill="#f2efe7" stroke="#c9c2b3" stroke-width="1.2" stroke-dasharray="5 3" />
+  <text x="698" y="136" text-anchor="middle" class="sans node-title">Watermark &amp; Lifecycle</text>
+  <text x="698" y="155" text-anchor="middle" class="sans node-sub">GC Floor · Graceful Close</text>
+
+  <!-- ==================== ROW 2: READ PATH -> MULTI-WAY MERGE ==================== -->
+  <!-- MVCC -> Read Path (dead-centered spine at x=362) -->
+  <line x1="362" y1="176" x2="362" y2="224" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="374" y="205" class="sans edge">Read Snapshot</text>
+
+  <!-- Read / Scan CLI -->
+  <rect x="48" y="238" width="138" height="52" rx="10" fill="#ffffff" stroke="#d5cfc2" stroke-width="1.1" />
+  <text x="117" y="261" text-anchor="middle" class="sans cli-title">Read &amp; Scan</text>
+  <text x="117" y="278" text-anchor="middle" class="mono cli-sub">get · range scan</text>
+
+  <!-- Read -> Multi-Way Read Path -->
+  <line x1="186" y1="264" x2="250" y2="264" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- Multi-Way Read Path (Muted sage tint, center x=362) -->
+  <rect x="254" y="228" width="216" height="72" rx="12" fill="#e7efe9" stroke="#7ea38c" stroke-width="1.3" />
+  <text x="362" y="259" text-anchor="middle" class="sans node-title">Multi-Way Read Path</text>
+  <text x="362" y="279" text-anchor="middle" class="sans node-sub" fill="#4b6154">Merge · Concat · Block Cache</text>
+
+  <!-- ==================== ROW 3: CLI/SIMULATOR -> STORAGE CORE -> DISK BOUNDARY ==================== -->
+  <!-- Read Path -> MemTable (dead-centered spine at x=362) -->
+  <line x1="362" y1="300" x2="362" y2="354" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="374" y="321" class="sans edge">Mem / SST Lookup</text>
+
+  <!-- CLI & Simulator -->
+  <rect x="48" y="368" width="138" height="52" rx="10" fill="#ffffff" stroke="#d5cfc2" stroke-width="1.1" />
+  <text x="117" y="391" text-anchor="middle" class="sans cli-title">CLI &amp; Tools</text>
+  <text x="117" y="408" text-anchor="middle" class="mono cli-sub">cli · simulator</text>
+
+  <!-- CLI -> MemTable / Core -->
+  <line x1="186" y1="394" x2="266" y2="394" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+  <text x="220" y="384" text-anchor="middle" class="sans edge">Control</text>
+
+  <!-- MemTable (center x=362) -->
+  <rect x="270" y="358" width="184" height="72" rx="11" fill="#ffffff" stroke="#ccc6b8" stroke-width="1.2" />
+  <text x="362" y="389" text-anchor="middle" class="sans node-title">MemTable</text>
+  <text x="362" y="409" text-anchor="middle" class="sans node-sub">SkipList · Imm Queue</text>
+
+  <!-- MemTable -> Compaction -->
+  <line x1="454" y1="394" x2="488" y2="394" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- Compaction Controller -->
+  <rect x="492" y="358" width="184" height="72" rx="11" fill="#ffffff" stroke="#ccc6b8" stroke-width="1.2" />
+  <text x="584" y="389" text-anchor="middle" class="sans node-title">Compaction</text>
+  <text x="584" y="409" text-anchor="middle" class="sans node-sub">Leveled · Dynamic · Tiered</text>
+
+  <!-- Compaction -> SSTable & Block -->
+  <line x1="676" y1="394" x2="710" y2="394" stroke="#787268" stroke-width="1.3" marker-end="url(#arrow)" />
+
+  <!-- SSTable & Block (Dusty slate-blue tint) -->
+  <rect x="714" y="358" width="172" height="72" rx="11" fill="#e8eef2" stroke="#859eb0" stroke-width="1.25" />
+  <text x="800" y="389" text-anchor="middle" class="sans node-title">SSTable &amp; Block</text>
+  <text x="800" y="409" text-anchor="middle" class="sans node-sub" fill="#4c5f6e">Prefix · Bloom · CRC32</text>
+
+  <!-- ==================== VERTICAL DURABILITY BOUNDARY ==================== -->
+  <line x1="932" y1="322" x2="932" y2="452" stroke="#c8c1b3" stroke-width="1.2" stroke-dasharray="4 4" />
+  <rect x="862" y="294" width="140" height="22" rx="11" fill="#faf9f5" stroke="#dfd9cc" stroke-width="1" />
+  <text x="932" y="309" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#996e2c">DISK · CRC32</text>
+
+  <!-- Storage Core -> On-Disk Store (accent crossing) -->
+  <line x1="886" y1="394" x2="964" y2="394" stroke="#b8883c" stroke-width="1.6" marker-end="url(#arrow-ochre)" />
+
+  <!-- On-Disk Persistence (Grounded warm charcoal) -->
+  <rect x="968" y="354" width="164" height="80" rx="12" fill="#262522" />
+  <text x="1050" y="384" text-anchor="middle" class="sans dark-title">On-Disk Store</text>
+  <text x="1050" y="403" text-anchor="middle" class="sans dark-sub">WAL · L0→Ln · MANIFEST</text>
+  <text x="1050" y="420" text-anchor="middle" class="mono" font-size="10" fill="#a69f94">Atomic Crash Replay</text>
+
+  <!-- ==================== CALM EDITORIAL FOOTER ==================== -->
+  <line x1="48" y1="472" x2="1132" y2="472" stroke="#eae5da" stroke-width="1" />
+  <text x="48" y="495" class="mono foot">Lifecycle state machine: Running → Closing → Closed · Atomic Arc snapshot handoff</text>
+  <text x="1132" y="495" text-anchor="end" class="mono foot">mini-lsm/src</text>
+</svg>
