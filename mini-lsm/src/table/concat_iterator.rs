@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use super::StorageIterator;
+use crate::iterators::StorageIterator;
 use crate::{
-    key::KeySlice,
+    internal_key::KeySlice,
     table::{SsTable, SsTableIterator},
 };
 

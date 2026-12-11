@@ -20,9 +20,9 @@ use bytes::BufMut;
 
 use super::{BlockMeta, FileObject, SsTable, bloom::Bloom};
 use crate::{
-    block::BlockBuilder,
-    key::{KeySlice, KeyVec},
-    lsm_storage::BlockCache,
+    internal_key::{KeySlice, KeyVec},
+    table::BlockCache,
+    table::block::BlockBuilder,
 };
 
 /// Builds an SSTable from key-value pairs.

@@ -12,38 +12,30 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod block;
-mod compact;
-mod debug;
+mod db;
+mod internal_key;
 mod iterators;
-mod key;
-mod lsm_iterator;
-mod lsm_storage;
-mod manifest;
-mod mem_table;
-mod mvcc;
 mod table;
-mod wal;
 
-pub use compact::{
+pub use crate::db::compaction::{
     CompactionOptions, LeveledCompactionOptions, SimpleLeveledCompactionOptions,
     TieredCompactionOptions,
 };
-pub use iterators::StorageIterator;
-pub use lsm_storage::{CompactionFilter, LsmStorageOptions, MiniLsm, WriteBatchRecord};
-pub use mvcc::txn::{Transaction, TxnIterator};
+pub use crate::db::engine::{CompactionFilter, LsmStorageOptions, MiniLsm, WriteBatchRecord};
+pub use crate::db::mvcc::txn::{Transaction, TxnIterator};
+pub use crate::iterators::StorageIterator;
 
 /// Unstable implementation details used by the bundled development tools.
 ///
 /// Items in this module are not part of Mini-LSM's stable public API.
 #[doc(hidden)]
 pub mod internal {
-    pub use crate::compact::{
+    pub use crate::db::compaction::{
         LeveledCompactionController, SimpleLeveledCompactionController, TieredCompactionController,
     };
-    pub use crate::key::KeyBytes;
-    pub use crate::lsm_storage::LsmStorageState;
-    pub use crate::mem_table::MemTable;
+    pub use crate::db::engine::LsmStorageState;
+    pub use crate::db::mem_table::MemTable;
+    pub use crate::internal_key::KeyBytes;
     pub use crate::table::SsTable;
 }
 

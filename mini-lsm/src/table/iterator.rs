@@ -17,7 +17,7 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use super::SsTable;
-use crate::{block::BlockIterator, iterators::StorageIterator, key::KeySlice};
+use crate::{internal_key::KeySlice, iterators::StorageIterator, table::block::BlockIterator};
 
 /// An iterator over the contents of an SSTable.
 pub struct SsTableIterator {

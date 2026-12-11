@@ -29,13 +29,13 @@ pub use simple_leveled::{
 };
 pub use tiered::{TieredCompactionController, TieredCompactionOptions, TieredCompactionTask};
 
+use crate::db::engine::{CompactionFilter, LsmStorageInner, LsmStorageState};
+use crate::db::manifest::ManifestRecord;
+use crate::internal_key::KeySlice;
 use crate::iterators::StorageIterator;
-use crate::iterators::concat_iterator::SstConcatIterator;
 use crate::iterators::merge_iterator::MergeIterator;
 use crate::iterators::two_merge_iterator::TwoMergeIterator;
-use crate::key::KeySlice;
-use crate::lsm_storage::{CompactionFilter, LsmStorageInner, LsmStorageState};
-use crate::manifest::ManifestRecord;
+use crate::table::SstConcatIterator;
 use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -421,7 +421,7 @@ impl LsmStorageInner {
         Ok(())
     }
 
-    fn trigger_compaction(&self) -> Result<()> {
+    pub(crate) fn trigger_compaction(&self) -> Result<()> {
         // Ask the controller whether anything needs compacting right now.
         let snapshot = {
             let state = self.state.read();

@@ -22,7 +22,7 @@ use bytes::{Buf, BufMut};
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 
-use crate::compact::CompactionTask;
+use crate::db::compaction::CompactionTask;
 
 pub struct Manifest {
     file: Arc<Mutex<File>>,

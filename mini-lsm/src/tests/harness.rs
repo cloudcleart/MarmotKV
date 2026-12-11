@@ -23,14 +23,14 @@ use anyhow::{Result, bail};
 use bytes::Bytes;
 
 use crate::{
-    compact::{
+    db::compaction::{
         CompactionOptions, LeveledCompactionOptions, SimpleLeveledCompactionOptions,
         TieredCompactionOptions,
     },
+    db::engine::{LsmStorageInner, LsmStorageState, MiniLsm},
+    internal_key::{KeySlice, TS_ENABLED},
     iterators::{StorageIterator, merge_iterator::MergeIterator},
-    key::{KeySlice, TS_ENABLED},
-    lsm_storage::{BlockCache, LsmStorageInner, LsmStorageState, MiniLsm},
-    table::{SsTable, SsTableBuilder, SsTableIterator},
+    table::{BlockCache, SsTable, SsTableBuilder, SsTableIterator},
 };
 
 #[derive(Clone)]

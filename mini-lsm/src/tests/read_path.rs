@@ -22,8 +22,8 @@ use tempfile::tempdir;
 
 use super::*;
 use crate::{
+    db::engine::{LsmStorageInner, LsmStorageOptions},
     iterators::two_merge_iterator::TwoMergeIterator,
-    lsm_storage::{LsmStorageInner, LsmStorageOptions},
 };
 
 #[test]

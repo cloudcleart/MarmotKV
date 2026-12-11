@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::lsm_storage::LsmStorageState;
+use crate::db::engine::LsmStorageState;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TieredCompactionTask {
@@ -114,7 +114,7 @@ impl TieredCompactionController {
         println!("compaction triggered by reducing sorted runs");
         Some(TieredCompactionTask {
             tiers: snapshot.levels[..num_tiers_to_take].to_vec(),
-            bottom_tier_included: snapshot.levels.len() >= num_tiers_to_take,
+            bottom_tier_included: snapshot.levels.len() == num_tiers_to_take,
         })
     }
 

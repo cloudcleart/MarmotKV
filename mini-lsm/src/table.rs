@@ -12,8 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+pub(crate) mod block;
 pub(crate) mod bloom;
 mod builder;
+mod concat_iterator;
 mod iterator;
 
 use std::fs::File;
@@ -23,13 +25,15 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail, ensure};
 pub use builder::SsTableBuilder;
 use bytes::{Buf, BufMut};
+pub(crate) use concat_iterator::SstConcatIterator;
 pub use iterator::SsTableIterator;
 
-use crate::block::Block;
-use crate::key::{KeyBytes, KeySlice};
-use crate::lsm_storage::BlockCache;
+use crate::internal_key::{KeyBytes, KeySlice};
+use crate::table::block::Block;
 
 use self::bloom::Bloom;
+
+pub type BlockCache = moka::sync::Cache<(usize, usize), Arc<Block>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockMeta {

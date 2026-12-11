@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use bytes::Bytes;
 use tempfile::tempdir;
 
-use crate::lsm_storage::{CompactionFilter, LsmStorageOptions, MiniLsm};
+use crate::db::engine::{CompactionFilter, LsmStorageOptions, MiniLsm};
 
 #[test]
 fn test_close_is_terminal_and_idempotent() {

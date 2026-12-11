@@ -17,8 +17,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 
 use crate::{
-    block::{Block, BlockBuilder, BlockIterator},
-    key::{KeySlice, KeyVec},
+    internal_key::{KeySlice, KeyVec},
+    table::block::{Block, BlockBuilder, BlockIterator},
 };
 
 #[test]

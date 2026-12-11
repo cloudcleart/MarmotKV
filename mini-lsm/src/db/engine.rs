@@ -23,26 +23,23 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use parking_lot::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
-use crate::block::Block;
-use crate::compact::{
+use crate::db::compaction::{
     CompactionController, CompactionOptions, LeveledCompactionController, LeveledCompactionOptions,
     SimpleLeveledCompactionController, SimpleLeveledCompactionOptions, TieredCompactionController,
 };
-use crate::iterators::{
-    StorageIterator, concat_iterator::SstConcatIterator, merge_iterator::MergeIterator,
-    two_merge_iterator::TwoMergeIterator,
-};
-use crate::key::{KeySlice, TS_RANGE_BEGIN, TS_RANGE_END};
-use crate::lsm_iterator::{FusedIterator, LsmIterator};
-use crate::manifest::{Manifest, ManifestRecord};
-use crate::mem_table::{MemTable, map_bound, map_key_bound_plus_ts};
-use crate::mvcc::{
+use crate::db::lsm_iterator::{FusedIterator, LsmIterator};
+use crate::db::manifest::{Manifest, ManifestRecord};
+use crate::db::mem_table::{MemTable, map_bound, map_key_bound_plus_ts};
+use crate::db::mvcc::{
     LsmMvccInner,
     txn::{Transaction, TxnIterator},
 };
-use crate::table::{FileObject, SsTable, SsTableBuilder, SsTableIterator};
-
-pub type BlockCache = moka::sync::Cache<(usize, usize), Arc<Block>>;
+use crate::internal_key::{KeySlice, TS_RANGE_BEGIN, TS_RANGE_END};
+use crate::iterators::{
+    StorageIterator, merge_iterator::MergeIterator, two_merge_iterator::TwoMergeIterator,
+};
+use crate::table::SstConcatIterator;
+use crate::table::{BlockCache, FileObject, SsTable, SsTableBuilder, SsTableIterator};
 
 const STORAGE_RUNNING: u8 = 0;
 const STORAGE_CLOSING: u8 = 1;

@@ -24,7 +24,7 @@ use crossbeam_skiplist::SkipMap;
 use parking_lot::Mutex;
 
 use self::{txn::Transaction, watermark::Watermark};
-use crate::lsm_storage::LsmStorageInner;
+use crate::db::engine::LsmStorageInner;
 
 pub(crate) struct CommittedTxnData {
     pub(crate) key_hashes: HashSet<u32>,

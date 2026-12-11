@@ -16,9 +16,9 @@ use bytes::Bytes;
 use tempfile::tempdir;
 
 use crate::{
-    compact::CompactionOptions,
-    lsm_storage::{LsmStorageOptions, MiniLsm, WriteBatchRecord},
-    mvcc::watermark::Watermark,
+    db::compaction::CompactionOptions,
+    db::engine::{LsmStorageOptions, MiniLsm, WriteBatchRecord},
+    db::mvcc::watermark::Watermark,
 };
 
 use super::harness::{check_iter_result_by_key, construct_merge_iterator_over_storage};

@@ -18,10 +18,10 @@ use bytes::Bytes;
 use tempfile::tempdir;
 
 use crate::{
+    db::engine::{LsmStorageInner, LsmStorageOptions},
+    db::lsm_iterator::FusedIterator,
+    db::mem_table::MemTable,
     iterators::{StorageIterator, merge_iterator::MergeIterator},
-    lsm_iterator::FusedIterator,
-    lsm_storage::{LsmStorageInner, LsmStorageOptions},
-    mem_table::MemTable,
     tests::harness::check_lsm_iter_result_by_key,
 };
 

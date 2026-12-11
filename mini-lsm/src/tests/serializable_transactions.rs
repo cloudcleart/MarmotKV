@@ -18,9 +18,9 @@ use bytes::Bytes;
 use tempfile::tempdir;
 
 use crate::{
-    compact::CompactionOptions,
+    db::compaction::CompactionOptions,
+    db::engine::{LsmStorageOptions, MiniLsm},
     iterators::StorageIterator,
-    lsm_storage::{LsmStorageOptions, MiniLsm},
 };
 
 #[test]

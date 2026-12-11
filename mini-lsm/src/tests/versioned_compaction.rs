@@ -17,8 +17,8 @@ use std::time::Duration;
 use tempfile::tempdir;
 
 use crate::{
-    compact::CompactionOptions,
-    lsm_storage::{LsmStorageOptions, MiniLsm},
+    db::compaction::CompactionOptions,
+    db::engine::{LsmStorageOptions, MiniLsm},
     tests::harness::dump_files_in_dir,
 };
 

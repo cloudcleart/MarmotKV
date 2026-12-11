@@ -15,8 +15,8 @@
 use tempfile::tempdir;
 
 use crate::{
-    compact::{CompactionOptions, SimpleLeveledCompactionOptions},
-    lsm_storage::{LsmStorageOptions, MiniLsm},
+    db::compaction::{CompactionOptions, SimpleLeveledCompactionOptions},
+    db::engine::{LsmStorageOptions, MiniLsm},
 };
 
 use super::harness::{check_compaction_ratio, compaction_bench};

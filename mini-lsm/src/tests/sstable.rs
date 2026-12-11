@@ -17,8 +17,8 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tempfile::{TempDir, tempdir};
 
+use crate::internal_key::{KeySlice, KeyVec};
 use crate::iterators::StorageIterator;
-use crate::key::{KeySlice, KeyVec};
 use crate::table::{SsTable, SsTableBuilder, SsTableIterator};
 
 #[test]

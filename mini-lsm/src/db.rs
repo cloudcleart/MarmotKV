@@ -12,26 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::lsm_storage::{LsmStorageInner, MiniLsm};
+//! Database state, recovery, transactions, and background maintenance.
 
-impl LsmStorageInner {
-    pub fn dump_structure(&self) {
-        let snapshot = self.state.read();
-        if !snapshot.l0_sstables.is_empty() {
-            println!(
-                "L0 ({}): {:?}",
-                snapshot.l0_sstables.len(),
-                snapshot.l0_sstables,
-            );
-        }
-        for (level, files) in &snapshot.levels {
-            println!("L{level} ({}): {:?}", files.len(), files);
-        }
-    }
-}
-
-impl MiniLsm {
-    pub fn dump_structure(&self) {
-        self.inner.dump_structure()
-    }
-}
+pub(crate) mod compaction;
+mod debug;
+pub(crate) mod engine;
+pub(crate) mod lsm_iterator;
+pub(crate) mod manifest;
+pub(crate) mod mem_table;
+pub(crate) mod mvcc;
+pub(crate) mod wal;

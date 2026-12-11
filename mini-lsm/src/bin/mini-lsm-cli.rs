@@ -12,20 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod wrapper;
-
-use rustyline::DefaultEditor;
-use wrapper::mini_lsm_wrapper;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use bytes::Bytes;
 use clap::{Parser, ValueEnum};
-use mini_lsm_wrapper::{
+use mini_lsm::{
     CompactionOptions, LeveledCompactionOptions, LsmStorageOptions, MiniLsm,
     SimpleLeveledCompactionOptions, StorageIterator, TieredCompactionOptions,
 };
-use std::path::PathBuf;
-use std::sync::Arc;
+use rustyline::DefaultEditor;
 
 #[derive(Debug, Clone, ValueEnum)]
 enum CompactionStrategy {

@@ -17,12 +17,12 @@ use std::ops::Bound;
 use anyhow::{Result, bail};
 use bytes::Bytes;
 
+use crate::table::SstConcatIterator;
 use crate::{
+    db::mem_table::MemTableIterator,
     iterators::{
-        StorageIterator, concat_iterator::SstConcatIterator, merge_iterator::MergeIterator,
-        two_merge_iterator::TwoMergeIterator,
+        StorageIterator, merge_iterator::MergeIterator, two_merge_iterator::TwoMergeIterator,
     },
-    mem_table::MemTableIterator,
     table::SsTableIterator,
 };
 

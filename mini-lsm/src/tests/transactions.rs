@@ -18,8 +18,8 @@ use bytes::Bytes;
 use tempfile::tempdir;
 
 use crate::{
-    compact::CompactionOptions,
-    lsm_storage::{LsmStorageOptions, MiniLsm},
+    db::compaction::CompactionOptions,
+    db::engine::{LsmStorageOptions, MiniLsm},
     tests::harness::check_lsm_iter_result_by_key,
 };
 

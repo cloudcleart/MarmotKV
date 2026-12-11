@@ -17,7 +17,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use tempfile::tempdir;
 
-use crate::key::KeySlice;
+use crate::internal_key::KeySlice;
 use crate::table::{FileObject, SsTable, SsTableBuilder, SsTableIterator};
 
 use super::harness::{check_iter_result_by_key_and_ts, generate_sst_with_ts};

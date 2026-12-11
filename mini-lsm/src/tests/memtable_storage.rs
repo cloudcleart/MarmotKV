@@ -17,8 +17,8 @@ use std::sync::Arc;
 use tempfile::tempdir;
 
 use crate::{
-    lsm_storage::{LsmStorageInner, LsmStorageOptions},
-    mem_table::MemTable,
+    db::engine::{LsmStorageInner, LsmStorageOptions},
+    db::mem_table::MemTable,
 };
 
 #[test]

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use bytes::Buf;
 
-use crate::key::{KeySlice, KeyVec};
+use crate::internal_key::{KeySlice, KeyVec};
 
 use super::{Block, SIZEOF_U16};
 

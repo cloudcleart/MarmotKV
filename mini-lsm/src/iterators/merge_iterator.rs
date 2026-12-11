@@ -18,7 +18,7 @@ use std::collections::binary_heap::PeekMut;
 
 use anyhow::Result;
 
-use crate::key::KeySlice;
+use crate::internal_key::KeySlice;
 
 use super::StorageIterator;
 

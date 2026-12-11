@@ -21,8 +21,8 @@ use self::harness::{check_lsm_iter_result_by_key, sync};
 
 use super::*;
 use crate::{
+    db::engine::{LsmStorageInner, LsmStorageOptions, MiniLsm},
     iterators::StorageIterator,
-    lsm_storage::{LsmStorageInner, LsmStorageOptions, MiniLsm},
 };
 
 #[test]

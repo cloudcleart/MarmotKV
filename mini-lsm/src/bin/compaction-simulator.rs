@@ -12,21 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod wrapper;
-use wrapper::mini_lsm_wrapper;
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::{Buf, BufMut, BytesMut};
 use clap::Parser;
-use mini_lsm_wrapper::internal::{
+use mini_lsm::internal::{
     KeyBytes, LeveledCompactionController, LsmStorageState, MemTable,
     SimpleLeveledCompactionController, SsTable, TieredCompactionController,
 };
-use mini_lsm_wrapper::{
-    LeveledCompactionOptions, SimpleLeveledCompactionOptions, TieredCompactionOptions,
-};
+use mini_lsm::{LeveledCompactionOptions, SimpleLeveledCompactionOptions, TieredCompactionOptions};
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]

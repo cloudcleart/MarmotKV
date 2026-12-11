@@ -12,9 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub mod mini_lsm_wrapper {
-    pub use mini_lsm::*;
+use crate::db::engine::{LsmStorageInner, MiniLsm};
+
+impl LsmStorageInner {
+    pub fn dump_structure(&self) {
+        let snapshot = self.state.read();
+        if !snapshot.l0_sstables.is_empty() {
+            println!(
+                "L0 ({}): {:?}",
+                snapshot.l0_sstables.len(),
+                snapshot.l0_sstables,
+            );
+        }
+        for (level, files) in &snapshot.levels {
+            println!("L{level} ({}): {:?}", files.len(), files);
+        }
+    }
 }
 
-#[allow(dead_code)]
-fn main() {}
+impl MiniLsm {
+    pub fn dump_structure(&self) {
+        self.inner.dump_structure()
+    }
+}

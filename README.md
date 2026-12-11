@@ -12,6 +12,13 @@ with MVCC, multi-strategy compaction, batch crash recovery, and graceful shutdow
 
 ![MarmotKV architecture](diagrams/architecture.svg)
 
+The public Rust API is exported from `mini-lsm/src/lib.rs`. The engine is organized by responsibility:
+
+- [db](mini-lsm/src/db/) coordinates reads, writes, recovery, compaction, and transactions.
+- [table](mini-lsm/src/table/) builds and reads SSTs, including their blocks, Bloom filters, and block cache.
+- [internal_key.rs](mini-lsm/src/internal_key.rs) defines versioned keys and their sort order.
+- [iterators](mini-lsm/src/iterators/) defines the storage iterator interface and implements two-way and multi-way merges.
+
 ## Features
 
 - **Storage Format & Read Path**: Lock-free skip-list memtables, prefix-compressed SST data blocks with binary-search offsets, FarmHash Bloom filters, block cache, per-block/metadata CRC32 checksums, and multi-way merge/concat iterators.

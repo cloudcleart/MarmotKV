@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::key::{KeySlice, KeyVec};
+use crate::internal_key::{KeySlice, KeyVec};
 use bytes::BufMut;
 
 use super::{Block, SIZEOF_U16};

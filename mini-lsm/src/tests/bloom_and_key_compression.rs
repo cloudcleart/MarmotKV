@@ -15,7 +15,7 @@
 use tempfile::tempdir;
 
 use crate::{
-    key::{KeySlice, TS_ENABLED},
+    internal_key::{KeySlice, TS_ENABLED},
     table::{FileObject, SsTable, SsTableBuilder, bloom::Bloom},
 };
 
