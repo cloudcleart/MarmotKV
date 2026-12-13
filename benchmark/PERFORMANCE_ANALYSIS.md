@@ -112,7 +112,7 @@
    - 【实测数据】在 `fillseq` 中，MarmotKV 的 P50 仅 `1.00 µs`（仅为 Fjall `3.92 µs` 的 1/4），但 **P99 飙升至 `17.55 µs`（是 P50 的 17.5×，反超 Fjall 的 `12.13 µs` 达 1.45×）**，最大单次写延迟在 `fillseq` 达到 **67.6 ms**，在 `overwrite` 达到 **132.8 ms**（RocksDB 同场景 Max 仅 `24.6 ms`），且 `overwrite` 吞吐变异系数 `CV = 29.42%`（远高于 Fjall 的 `10.54%` 和 RocksDB 的 `10.22%`）。
    - 【代码分析结论】两重机制共同导致了该尖峰：
      1. 常规写入落入 8 KiB 用户态 `BufWriter`（[wal.rs:26,126](../mini-lsm/src/db/wal.rs#L26)），每约 50 次写入触发一次 `write()` 系统调用；
-     2. 每当 MemTable 达到 `16 MiB`，前台写线程在 `try_freeze` → `force_freeze_memtable`（[write.rs:155-183](../mini-lsm/src/db/write.rs#L155-L183)）中**同步执行** `old_memtable.sync_wal()` + `MANIFEST sync_all()` + `sync_dir()` 三次磁盘同步，直接将毫秒级磁盘 fsync 延迟暴露给单次前台 `put()`。
+     2. 每当 MemTable 达到 `16 MiB`，前台写线程在 `try_freeze` → `force_freeze_memtable`（[write.rs:156-184](../mini-lsm/src/db/write.rs#L156-L184)）中**同步执行** `old_memtable.sync_wal()` + `MANIFEST sync_all()` + `sync_dir()` 三次磁盘同步，直接将毫秒级磁盘 fsync 延迟暴露给单次前台 `put()`。
 2. **点查负载（`readrandom` 的 P99 与 Max 差异）**：
    - 【实测数据】MarmotKV 在 `readrandom` 上 P99 中位数（`14.63 µs`）略低于 Fjall（`18.30 µs`），但 **P50（`7.13 µs`）与 Avg（`8.05 µs`）是 Fjall 的 2–3×**，且 Max 延迟高达 **`66.3 ms`**（Fjall 为 `10.6 ms`，RocksDB 为 `17.0 ms`）。
    - 【代码分析结论】说明 MarmotKV 点查的绝大多数开销并非偶然 I/O 尖峰，而是**每次调用都会支付的固定 CPU / 锁 / 内存分配底噪**；同时 8 GiB 物理内存环境下缓存未命中时的块读与校验在偶发 OS I/O 调度下放大了 Max 尖峰。
@@ -130,7 +130,7 @@
 2. **WAL 语义差异与前台同步 Freeze 尖峰**：
    - [wal.rs:108-128](../mini-lsm/src/db/wal.rs#L108-L128) 中每次 `put_batch` 分配两个临时 `Vec<u8>`（`body` 和 `batch`），并写入 `BufWriter<File>` 而不 `flush()`；Freeze 时在前台线程同步执行 3 次 `sync_all`。
 3. **固定 50ms 轮询且无写背压**：
-   - [write.rs:265-284](../mini-lsm/src/db/write.rs#L265-L284) 和 [compaction.rs:491-516](../mini-lsm/src/db/compaction.rs#L491-L516) 中后台 Flush 与 Compaction 线程均采用 `50ms` 定时 ticker，每个 tick 最多刷 1 个 MemTable 或执行 1 次 Compaction；且前台 `try_freeze` 无任何写限速/停写保护，导致持续写入时 `imm_memtables` 积压（实测结束时残留 `imm=3`、`post_drain_seconds` 达 `2.16s`）。
+   - [write.rs:257-276](../mini-lsm/src/db/write.rs#L257-L276) 和 [compaction.rs:481-506](../mini-lsm/src/db/compaction.rs#L481-L506) 中后台 Flush 与 Compaction 线程均采用 `50ms` 定时 ticker，每个 tick 最多刷 1 个 MemTable 或执行 1 次 Compaction；且前台 `try_freeze` 无任何写限速/停写保护，导致持续写入时 `imm_memtables` 积压（实测结束时残留 `imm=3`、`post_drain_seconds` 达 `2.16s`）。
 4. **范围扫描为何反超 Fjall 与 RocksDB（含公平性说明）**：
    - 预加载稳态后 MarmotKV 全部 9 个 SST 位于单一底层 `L4`（`L0=0`），`scanrandom` 直接走零拷贝切片迭代（`&[u8]`），无 Fjall 2.11 迭代器的每条 `KvPair` 拥有权包装开销，也无 RocksDB 每条穿越 C++ FFI 边界的开销。
    - **但需同时注明**：MarmotKV 的 `BlockMeta` 与 `Bloom` 常驻 `SsTable` 堆内存而不计入 128 MiB `BlockCache` 预算，使其在 `scanrandom` 中有效数据块缓存命中率高于共享缓存配额的 Fjall。

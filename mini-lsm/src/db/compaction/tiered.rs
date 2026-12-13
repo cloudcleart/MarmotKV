@@ -159,7 +159,10 @@ impl TieredCompactionController {
             // output SST id.
             if tier_to_remove.is_empty() && !new_tier_added {
                 new_tier_added = true;
-                levels.push((output[0], output.to_vec()));
+                // A bottom merge can discard every key as a tombstone.
+                if let Some(&id) = output.first() {
+                    levels.push((id, output.to_vec()));
+                }
             }
         }
         assert!(

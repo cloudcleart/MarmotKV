@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::time::Duration;
-
 use tempfile::tempdir;
 
 use crate::{
@@ -36,13 +34,7 @@ fn test_full_compaction_splits_large_versioned_output() {
             .put(b"0", format!("{:02000}", i).as_bytes())
             .unwrap();
     }
-    std::thread::sleep(Duration::from_secs(1)); // wait until all memtables flush
-    while {
-        let snapshot = storage.inner.state.read();
-        !snapshot.imm_memtables.is_empty()
-    } {
-        storage.inner.force_flush_next_imm_memtable().unwrap();
-    }
+    storage.flush_all().unwrap();
     assert!(storage.inner.state.read().l0_sstables.len() > 1);
     storage.force_full_compaction().unwrap();
     storage.dump_structure();
@@ -56,17 +48,7 @@ fn test_full_compaction_splits_large_versioned_output() {
             .put(b"1", format!("{:02000}", i).as_bytes())
             .unwrap();
     }
-    storage
-        .inner
-        .force_freeze_memtable(&storage.inner.state_lock.lock())
-        .unwrap();
-    std::thread::sleep(Duration::from_secs(1)); // wait until all memtables flush
-    while {
-        let snapshot = storage.inner.state.read();
-        !snapshot.imm_memtables.is_empty()
-    } {
-        storage.inner.force_flush_next_imm_memtable().unwrap();
-    }
+    storage.flush_all().unwrap();
     storage.force_full_compaction().unwrap();
     storage.dump_structure();
     dump_files_in_dir(&dir);

@@ -253,13 +253,7 @@ pub fn compaction_bench(storage: Arc<MiniLsm>) {
         }
     }
 
-    std::thread::sleep(Duration::from_secs(1)); // wait until all memtables flush
-    while {
-        let snapshot = storage.inner.state.read();
-        !snapshot.imm_memtables.is_empty()
-    } {
-        storage.inner.force_flush_next_imm_memtable().unwrap();
-    }
+    storage.flush_all().unwrap();
 
     let mut prev_snapshot = storage.inner.state.read().clone();
     while {

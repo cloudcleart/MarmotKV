@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{ops::Bound, sync::Arc, time::Duration};
+use std::{
+    ops::Bound,
+    sync::{Arc, Barrier},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use tempfile::tempdir;
@@ -55,6 +59,73 @@ fn test_force_flush_one_then_drain_all() {
     assert_eq!(reopened.storage_stats().l0_sst_count, 3);
     for key in [b"a", b"b", b"c"] {
         assert_eq!(reopened.get(key).unwrap().as_deref(), Some(key.as_slice()));
+    }
+}
+
+#[test]
+fn test_background_flush_stops_at_memtable_limit() {
+    let dir = tempdir().unwrap();
+    let mut options = LsmStorageOptions::default_for_auto_flush_test();
+    options.target_sst_size = 1;
+    let db = Arc::new(LsmStorageInner::open(&dir, options).unwrap());
+    db.put(b"a", b"first").unwrap();
+    db.put(b"b", b"second").unwrap();
+
+    // Both ticks contend for the same backlog. The second must recheck the
+    // limit after the first leaves one immutable and one active table.
+    let start = Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                start.wait();
+                db.trigger_flush().unwrap();
+            });
+        }
+    });
+    let state = db.state.read();
+    assert_eq!(state.l0_sstables, [0]);
+    assert_eq!(state.imm_memtables.len(), 1);
+    assert_eq!(state.imm_memtables[0].id(), 1);
+}
+
+#[test]
+fn test_concurrent_flushes_publish_each_memtable_once() {
+    let dir = tempdir().unwrap();
+    let mut options = LsmStorageOptions::default_for_auto_flush_test();
+    options.enable_wal = true;
+    options.target_sst_size = 1;
+    let db = MiniLsm::open(&dir, options.clone()).unwrap();
+    for i in 0..12u8 {
+        db.put(&[i], &[i]).unwrap();
+    }
+
+    // Exercise the worker's actual tick handler alongside both public APIs.
+    let start = Barrier::new(3);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            for _ in 0..12 {
+                db.inner.trigger_flush().unwrap();
+            }
+        });
+        scope.spawn(|| {
+            start.wait();
+            for _ in 0..12 {
+                db.force_flush().unwrap();
+            }
+        });
+        start.wait();
+        db.flush_all().unwrap();
+    });
+    assert_eq!(db.storage_stats().imm_memtable_count, 0);
+    let expected: Vec<_> = (0..12).rev().collect();
+    assert_eq!(db.inner.state.read().l0_sstables, expected);
+    db.close().unwrap();
+
+    let reopened = MiniLsm::open(&dir, options).unwrap();
+    assert_eq!(reopened.inner.state.read().l0_sstables, expected);
+    for i in 0..12u8 {
+        assert_eq!(reopened.get(&[i]).unwrap(), Some(Bytes::from(vec![i])));
     }
 }
 

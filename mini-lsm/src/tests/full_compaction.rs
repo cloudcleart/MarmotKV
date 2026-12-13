@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{ops::Bound, path::Path, sync::Arc};
+use std::{
+    ops::Bound,
+    path::Path,
+    sync::{Arc, Barrier},
+};
 
 use self::harness::{
     check_iter_result_by_key, check_lsm_iter_result_by_key, construct_merge_iterator_over_storage,
@@ -24,11 +28,136 @@ use tempfile::tempdir;
 use super::*;
 use crate::table::SstConcatIterator;
 use crate::{
-    db::engine::{LsmStorageInner, LsmStorageOptions},
+    db::compaction::{
+        CompactionOptions, LeveledCompactionOptions, SimpleLeveledCompactionOptions,
+        TieredCompactionOptions,
+    },
+    db::engine::{LsmStorageInner, LsmStorageOptions, MiniLsm},
+    db::manifest::ManifestRecord,
     internal_key::{KeySlice, TS_ENABLED},
     iterators::StorageIterator,
     table::{SsTable, SsTableBuilder},
 };
+
+#[test]
+fn test_full_compaction_reopens_all_layouts_and_empty_output() {
+    for strategy in [
+        CompactionOptions::NoCompaction,
+        CompactionOptions::Leveled(LeveledCompactionOptions {
+            level_size_multiplier: 2,
+            level0_file_num_compaction_trigger: 8,
+            max_levels: 4,
+            base_level_size_mb: 1,
+        }),
+        CompactionOptions::Simple(SimpleLeveledCompactionOptions {
+            size_ratio_percent: 200,
+            level0_file_num_compaction_trigger: 8,
+            max_levels: 4,
+        }),
+        CompactionOptions::Tiered(TieredCompactionOptions {
+            num_tiers: 8,
+            max_size_amplification_percent: 200,
+            size_ratio: 1,
+            min_merge_width: 2,
+            max_merge_width: Some(2),
+        }),
+    ] {
+        let dir = tempdir().unwrap();
+        let mut options = LsmStorageOptions::default_for_compaction_test(strategy);
+        options.enable_wal = true;
+        let db = MiniLsm::open(&dir, options.clone()).unwrap();
+        db.force_full_compaction().unwrap();
+        db.put(b"keep", b"old").unwrap();
+        db.put(b"gone", b"old").unwrap();
+        db.flush_all().unwrap();
+        db.force_full_compaction().unwrap();
+
+        db.put(b"keep", b"new").unwrap();
+        db.flush_all().unwrap();
+        db.delete(b"gone").unwrap();
+        db.flush_all().unwrap();
+        db.force_full_compaction().unwrap();
+        let stats = db.storage_stats();
+        assert_eq!(stats.l0_sst_count, 0);
+        assert_eq!(stats.total_sst_count, 1);
+        assert_eq!(stats.level_sst_counts.last().unwrap().1, 1);
+        db.close().unwrap();
+
+        let db = MiniLsm::open(&dir, options.clone()).unwrap();
+        assert_eq!(db.storage_stats().level_sst_counts, stats.level_sst_counts);
+        assert_eq!(db.get(b"keep").unwrap(), Some(Bytes::from_static(b"new")));
+        assert_eq!(db.get(b"gone").unwrap(), None);
+        db.delete(b"keep").unwrap();
+        db.flush_all().unwrap();
+        db.force_full_compaction().unwrap();
+        assert_eq!(db.storage_stats().total_sst_count, 0);
+        db.close().unwrap();
+
+        let db = MiniLsm::open(&dir, options).unwrap();
+        assert_eq!(db.storage_stats().total_sst_count, 0);
+        assert_eq!(db.get(b"keep").unwrap(), None);
+        assert_eq!(db.get(b"gone").unwrap(), None);
+    }
+}
+
+#[test]
+fn test_legacy_full_compaction_replay_keeps_concurrent_flush() {
+    let dir = tempdir().unwrap();
+    let db =
+        LsmStorageInner::open(&dir, LsmStorageOptions::default_for_no_compaction_test()).unwrap();
+    let mut layout = db.state.read().as_ref().clone();
+    layout.l0_sstables = vec![5, 3, 2];
+    layout.levels[0].1 = vec![1];
+    let record: ManifestRecord = serde_json::from_str(
+        r#"{"Compaction":[{"ForceFullCompaction":{"l0_sstables":[3,2],"l1_sstables":[1]}},[4]]}"#,
+    )
+    .unwrap();
+    let ManifestRecord::Compaction(task, output) = record else {
+        panic!("expected compaction")
+    };
+    let (replayed, removed) = db
+        .compaction_controller
+        .apply_compaction_result(&layout, &task, &output, true)
+        .unwrap();
+    assert_eq!(replayed.l0_sstables, [5]);
+    assert_eq!(replayed.levels, [(1, vec![4])]);
+    assert_eq!(removed, [3, 2, 1]);
+}
+
+#[test]
+fn test_manual_and_background_compaction_race_with_flush() {
+    let dir = tempdir().unwrap();
+    let options = LsmStorageOptions::default_for_compaction_test(CompactionOptions::Simple(
+        SimpleLeveledCompactionOptions {
+            size_ratio_percent: 200,
+            level0_file_num_compaction_trigger: 2,
+            max_levels: 3,
+        },
+    ));
+    let db = MiniLsm::open(&dir, options.clone()).unwrap();
+    for key in [b"a", b"b"] {
+        db.put(key, key).unwrap();
+        db.flush_all().unwrap();
+    }
+    db.put(b"a", b"latest").unwrap();
+    let start = Barrier::new(3);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            db.inner.trigger_compaction().unwrap();
+        });
+        scope.spawn(|| {
+            start.wait();
+            db.force_full_compaction().unwrap();
+        });
+        start.wait();
+        db.flush_all().unwrap();
+    });
+    db.close().unwrap();
+    let db = MiniLsm::open(&dir, options).unwrap();
+    assert_eq!(db.get(b"a").unwrap(), Some(Bytes::from_static(b"latest")));
+    assert_eq!(db.get(b"b").unwrap(), Some(Bytes::from_static(b"b")));
+}
 
 #[test]
 fn test_full_compaction_merges_l0_into_level() {

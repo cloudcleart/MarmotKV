@@ -20,7 +20,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail, ensure};
 pub use leveled::{LeveledCompactionController, LeveledCompactionOptions, LeveledCompactionTask};
 use parking_lot::MutexGuard;
 use serde::{Deserialize, Serialize};
@@ -45,7 +45,9 @@ pub enum CompactionTask {
     Simple(SimpleLeveledCompactionTask),
     ForceFullCompaction {
         l0_sstables: Vec<usize>,
-        l1_sstables: Vec<usize>,
+        // Older manifests recorded the only lower run under this name.
+        #[serde(alias = "l1_sstables")]
+        level_sstables: Vec<usize>,
     },
 }
 
@@ -79,33 +81,91 @@ impl CompactionController {
             CompactionController::Tiered(ctrl) => ctrl
                 .generate_compaction_task(snapshot)
                 .map(CompactionTask::Tiered),
-            CompactionController::NoCompaction => unreachable!(),
+            CompactionController::NoCompaction => None,
         }
     }
 
-    pub fn apply_compaction_result(
+    fn full_compaction_task(&self, snapshot: &LsmStorageState) -> CompactionTask {
+        if matches!(self, Self::Tiered(_)) {
+            return CompactionTask::Tiered(TieredCompactionTask {
+                tiers: snapshot.levels.clone(),
+                bottom_tier_included: true,
+            });
+        }
+        CompactionTask::ForceFullCompaction {
+            l0_sstables: snapshot.l0_sstables.clone(),
+            level_sstables: snapshot
+                .levels
+                .iter()
+                .flat_map(|(_, ids)| ids)
+                .copied()
+                .collect(),
+        }
+    }
+
+    pub(crate) fn apply_compaction_result(
         &self,
         snapshot: &LsmStorageState,
         task: &CompactionTask,
         output: &[usize],
         in_recovery: bool,
-    ) -> (LsmStorageState, Vec<usize>) {
-        match (self, task) {
-            (CompactionController::Leveled(ctrl), CompactionTask::Leveled(task)) => {
+    ) -> Result<(LsmStorageState, Vec<usize>)> {
+        let result = match (self, task) {
+            (
+                _,
+                CompactionTask::ForceFullCompaction {
+                    l0_sstables,
+                    level_sstables,
+                },
+            ) => {
+                // Flushes prepend new L0 files while compaction runs. Only the
+                // suffix captured by the task can be removed.
+                ensure!(
+                    snapshot.l0_sstables.ends_with(l0_sstables),
+                    "full compaction L0 inputs changed"
+                );
+                // During replay leveled runs are not sorted until the SSTs are open.
+                let mut inputs: HashSet<_> = level_sstables.iter().copied().collect();
+                ensure!(
+                    snapshot
+                        .levels
+                        .iter()
+                        .flat_map(|(_, ids)| ids)
+                        .all(|id| inputs.remove(id))
+                        && inputs.is_empty(),
+                    "full compaction level inputs changed"
+                );
+
+                let mut state = snapshot.clone();
+                state
+                    .l0_sstables
+                    .truncate(snapshot.l0_sstables.len() - l0_sstables.len());
+                for (_, ids) in &mut state.levels {
+                    ids.clear();
+                }
+                // Legacy single-tier records retained their tier ID. New tiered
+                // full compactions use a normal Tiered task above.
+                let Some((_, bottom)) = state.levels.last_mut() else {
+                    bail!("full compaction has no destination level");
+                };
+                bottom.extend_from_slice(output);
+                let removed = l0_sstables.iter().chain(level_sstables).copied().collect();
+                (state, removed)
+            }
+            (Self::Leveled(ctrl), CompactionTask::Leveled(task)) => {
                 ctrl.apply_compaction_result(snapshot, task, output, in_recovery)
             }
-            (CompactionController::Simple(ctrl), CompactionTask::Simple(task)) => {
+            (Self::Simple(ctrl), CompactionTask::Simple(task)) => {
                 ctrl.apply_compaction_result(snapshot, task, output)
             }
-            (CompactionController::Tiered(ctrl), CompactionTask::Tiered(task)) => {
+            (Self::Tiered(ctrl), CompactionTask::Tiered(task)) => {
                 ctrl.apply_compaction_result(snapshot, task, output)
             }
-            _ => unreachable!(),
-        }
+            _ => bail!("manifest compaction task does not match the configured strategy"),
+        };
+        Ok(result)
     }
-}
 
-impl CompactionController {
     pub fn flush_to_l0(&self) -> bool {
         matches!(
             self,
@@ -232,46 +292,35 @@ impl LsmStorageInner {
             .collect()
     }
 
-    fn compact(&self, task: &CompactionTask) -> Result<Vec<Arc<SsTable>>> {
-        // Build output SSTs from a stable snapshot, but do not hold the
-        // storage state lock while doing the actual merge and file writes.
-        let snapshot = {
-            let state = self.state.read();
-            state.clone()
-        };
-
+    fn compact(
+        &self,
+        snapshot: &LsmStorageState,
+        task: &CompactionTask,
+    ) -> Result<Vec<Arc<SsTable>>> {
         match task {
-            CompactionTask::ForceFullCompaction {
-                l0_sstables,
-                l1_sstables,
-            } => {
-                // L0 files can overlap, so they still need a merge iterator. The
-                // L1 files form one sorted, non-overlapping run, so concat reads
-                // them sequentially and keeps only one SST iterator active.
-                let mut l0_iters = Vec::with_capacity(l0_sstables.len());
-                for sst_id in l0_sstables {
-                    let table = snapshot.sstables.get(sst_id).unwrap().clone();
-                    l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
+            CompactionTask::ForceFullCompaction { l0_sstables, .. } => {
+                // Each overlapping L0 file is a separate run. Lower levels can
+                // each share one lazy concat iterator, in newest-first order.
+                let runs = l0_sstables
+                    .iter()
+                    .map(std::slice::from_ref)
+                    .chain(snapshot.levels.iter().map(|(_, ids)| ids.as_slice()));
+                let mut iters = Vec::new();
+                for ids in runs {
+                    let tables = Self::collect_ssts(snapshot, ids);
+                    iters.push(Box::new(SstConcatIterator::create_and_seek_to_first(
+                        tables,
+                    )?));
                 }
-                let l1_ssts = Self::collect_ssts(&snapshot, l1_sstables);
-
-                // L0 is newer than L1, and TwoMergeIterator prefers the first
-                // iterator on duplicate keys, so newer L0 entries shadow L1.
-                let iter = TwoMergeIterator::create(
-                    MergeIterator::create(l0_iters),
-                    SstConcatIterator::create_and_seek_to_first(l1_ssts)?,
-                )?;
-                self.compact_generate_sst_from_iter(iter, task.compact_to_bottom_level())
+                self.compact_generate_sst_from_iter(MergeIterator::create(iters), true)
             }
             CompactionTask::Simple(simple_task) => {
                 if let Some(_upper_level) = simple_task.upper_level {
                     // Li -> L(i+1): both levels are sorted, non-overlapping runs,
                     // so each becomes a single concat iterator (fewest active SST
                     // iterators). Upper is newer, so it goes first.
-                    let upper_ssts =
-                        Self::collect_ssts(&snapshot, &simple_task.upper_level_sst_ids);
-                    let lower_ssts =
-                        Self::collect_ssts(&snapshot, &simple_task.lower_level_sst_ids);
+                    let upper_ssts = Self::collect_ssts(snapshot, &simple_task.upper_level_sst_ids);
+                    let lower_ssts = Self::collect_ssts(snapshot, &simple_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
                         SstConcatIterator::create_and_seek_to_first(upper_ssts)?,
                         SstConcatIterator::create_and_seek_to_first(lower_ssts)?,
@@ -285,7 +334,7 @@ impl LsmStorageInner {
                         let table = snapshot.sstables.get(sst_id).unwrap().clone();
                         l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
                     }
-                    let l1_ssts = Self::collect_ssts(&snapshot, &simple_task.lower_level_sst_ids);
+                    let l1_ssts = Self::collect_ssts(snapshot, &simple_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
                         MergeIterator::create(l0_iters),
                         SstConcatIterator::create_and_seek_to_first(l1_ssts)?,
@@ -300,7 +349,7 @@ impl LsmStorageInner {
                 // shadow older ones.
                 let mut tier_iters = Vec::with_capacity(tiered_task.tiers.len());
                 for (_tier_id, sst_ids) in &tiered_task.tiers {
-                    let ssts = Self::collect_ssts(&snapshot, sst_ids);
+                    let ssts = Self::collect_ssts(snapshot, sst_ids);
                     tier_iters.push(Box::new(SstConcatIterator::create_and_seek_to_first(ssts)?));
                 }
                 let iter = MergeIterator::create(tier_iters);
@@ -311,9 +360,9 @@ impl LsmStorageInner {
                     // Li -> L(i+1): both levels are sorted, non-overlapping runs, so each
                     // becomes a single concat iterator. Upper is newer, so it goes first.
                     let upper_ssts =
-                        Self::collect_ssts(&snapshot, &leveled_task.upper_level_sst_ids);
+                        Self::collect_ssts(snapshot, &leveled_task.upper_level_sst_ids);
                     let lower_ssts =
-                        Self::collect_ssts(&snapshot, &leveled_task.lower_level_sst_ids);
+                        Self::collect_ssts(snapshot, &leveled_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
                         SstConcatIterator::create_and_seek_to_first(upper_ssts)?,
                         SstConcatIterator::create_and_seek_to_first(lower_ssts)?,
@@ -328,7 +377,7 @@ impl LsmStorageInner {
                         l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_first(table)?));
                     }
                     let lower_ssts =
-                        Self::collect_ssts(&snapshot, &leveled_task.lower_level_sst_ids);
+                        Self::collect_ssts(snapshot, &leveled_task.lower_level_sst_ids);
                     let iter = TwoMergeIterator::create(
                         MergeIterator::create(l0_iters),
                         SstConcatIterator::create_and_seek_to_first(lower_ssts)?,
@@ -357,87 +406,31 @@ impl LsmStorageInner {
     }
 
     pub fn force_full_compaction(&self) -> Result<()> {
-        // Capture the exact SST ids that participate in this compaction. New
-        // L0 files may appear before the result is published.
-        let snapshot = {
-            let state = self.state.read();
-            state.clone()
-        };
-        let l0_sstables = snapshot.l0_sstables.clone();
-        let l1_sstables = snapshot.levels[0].1.clone();
-        let task = CompactionTask::ForceFullCompaction {
-            l0_sstables: l0_sstables.clone(),
-            l1_sstables: l1_sstables.clone(),
-        };
-
-        let new_sstables = self.compact(&task)?;
-        let mut new_sst_ids = Vec::with_capacity(new_sstables.len());
-
-        {
-            // Publish the new L1 run as one atomic state replacement. The new
-            // SST files already exist on disk before readers can observe them.
-            let state_lock = self.state_lock.lock();
-            let mut state = self.state.read().as_ref().clone();
-
-            for old_sst_id in l0_sstables.iter().chain(l1_sstables.iter()) {
-                let old_sst = state.sstables.remove(old_sst_id);
-                assert!(old_sst.is_some());
-            }
-
-            for new_sst in new_sstables {
-                new_sst_ids.push(new_sst.sst_id());
-                let old_sst = state.sstables.insert(new_sst.sst_id(), new_sst);
-                assert!(old_sst.is_none());
-            }
-
-            let mut compacted_l0_sstables = l0_sstables.iter().copied().collect::<HashSet<_>>();
-            // Remove only the L0 files compacted by this task, keeping any
-            // newer flushes that arrived while compaction was running.
-            state.l0_sstables = state
-                .l0_sstables
-                .iter()
-                .filter(|sst_id| !compacted_l0_sstables.remove(sst_id))
-                .copied()
-                .collect();
-            assert!(compacted_l0_sstables.is_empty());
-
-            assert_eq!(state.levels.len(), 1);
-            // Task 1 only has one lower level. The old L1 run must still be
-            // exactly the one we compacted; otherwise another compaction raced.
-            assert_eq!(state.levels[0].1, l1_sstables);
-            state.levels[0].1 = new_sst_ids.clone();
-
-            *self.state.write() = Arc::new(state);
-
-            self.record_compaction(&state_lock, task, new_sst_ids)?;
+        let _compaction_guard = self.compaction_lock.lock();
+        let snapshot = self.state.read().clone();
+        if snapshot.sstables.is_empty() {
+            return Ok(());
         }
-
-        // Readers hold Arc<SsTable> objects from the old snapshot, so physical
-        // files can be unlinked after the new state is published.
-        for old_sst_id in l0_sstables.iter().chain(l1_sstables.iter()) {
-            std::fs::remove_file(self.path_of_sst(*old_sst_id))?;
-        }
-
-        Ok(())
+        let task = self.compaction_controller.full_compaction_task(&snapshot);
+        self.run_compaction(&snapshot, task)
     }
 
     pub(crate) fn trigger_compaction(&self) -> Result<()> {
-        // Ask the controller whether anything needs compacting right now.
-        let snapshot = {
-            let state = self.state.read();
-            state.clone()
-        };
+        let _compaction_guard = self.compaction_lock.lock();
+        let snapshot = self.state.read().clone();
         let Some(task) = self
             .compaction_controller
             .generate_compaction_task(&snapshot)
         else {
-            // Nothing to do this tick.
             return Ok(());
         };
+        self.run_compaction(&snapshot, task)
+    }
 
-        // Run the actual merge without holding the state lock; this produces a
-        // fresh set of SSTs but does not yet publish them.
-        let new_sstables = self.compact(&task)?;
+    // Both callers serialize task selection through publication. Flushes can
+    // still publish new L0 files or tiers while the merge is running.
+    fn run_compaction(&self, snapshot: &LsmStorageState, task: CompactionTask) -> Result<()> {
+        let new_sstables = self.compact(snapshot, &task)?;
         let output = new_sstables
             .iter()
             .map(|sst| sst.sst_id())
@@ -450,9 +443,7 @@ impl LsmStorageInner {
             let mut snapshot = self.state.read().as_ref().clone();
 
             // Register the freshly built SSTs in the table map.
-            let mut new_sst_ids = Vec::with_capacity(new_sstables.len());
             for new_sst in new_sstables {
-                new_sst_ids.push(new_sst.sst_id());
                 let old = snapshot.sstables.insert(new_sst.sst_id(), new_sst);
                 assert!(old.is_none());
             }
@@ -461,7 +452,7 @@ impl LsmStorageInner {
             // old SST ids are now dead.
             let (mut new_state, files_to_remove) = self
                 .compaction_controller
-                .apply_compaction_result(&snapshot, &task, &output, false);
+                .apply_compaction_result(&snapshot, &task, &output, false)?;
 
             // Drop the dead SSTs from the table map and keep their handles so we
             // can delete the files after the new state is published.
@@ -471,10 +462,9 @@ impl LsmStorageInner {
                 ssts_to_remove.push(sst);
             }
 
-            // Publish the new state atomically.
-            *self.state.write() = Arc::new(new_state);
-
+            // Commit the layout before publishing it or deleting old files.
             self.record_compaction(&state_lock, task, output)?;
+            *self.state.write() = Arc::new(new_state);
 
             ssts_to_remove
         };

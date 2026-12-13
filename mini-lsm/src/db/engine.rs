@@ -292,10 +292,11 @@ impl MiniLsm {
             .values()
             .map(|sst| sst.table_size())
             .sum::<u64>();
-        let compaction_pending = match &self.inner.compaction_controller {
-            CompactionController::NoCompaction => false,
-            controller => controller.generate_compaction_task(&snapshot).is_some(),
-        };
+        let compaction_pending = self
+            .inner
+            .compaction_controller
+            .generate_compaction_task(&snapshot)
+            .is_some();
         StorageStats {
             active_memtable_bytes: snapshot.memtable.approximate_size(),
             imm_memtable_count: snapshot.imm_memtables.len(),
@@ -354,6 +355,8 @@ impl MiniLsm {
         self.inner.flush_all()
     }
 
+    /// Merge all currently published SSTs into the bottom level or one tier.
+    /// Call flush_all first to include writes still in memory.
     pub fn force_full_compaction(&self) -> Result<()> {
         let _operation_guard = self.inner.begin_operation()?;
         self.inner.force_full_compaction()
@@ -369,6 +372,8 @@ pub(crate) struct LsmStorageInner {
     pub(crate) background_error: Mutex<Option<String>>,
     pub(crate) state: Arc<RwLock<Arc<LsmStorageState>>>,
     pub(crate) state_lock: Mutex<()>,
+    /// Serialize manual and background merges. Acquire before state_lock.
+    pub(super) compaction_lock: Mutex<()>,
     path: PathBuf,
     pub(crate) block_cache: Arc<BlockCache>,
     pub(crate) block_cache_capacity_blocks: u64,
@@ -454,6 +459,7 @@ impl LsmStorageInner {
             background_error: Mutex::new(None),
             state: Arc::new(RwLock::new(Arc::new(state))),
             state_lock: Mutex::new(()),
+            compaction_lock: Mutex::new(()),
             path: path.to_path_buf(),
             block_cache,
             block_cache_capacity_blocks,

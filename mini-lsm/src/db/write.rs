@@ -131,23 +131,24 @@ impl LsmStorageInner {
         self.state.read().memtable.sync_wal()
     }
 
-    fn freeze_if_nonempty(&self) -> Result<()> {
-        let state_lock = self.state_lock.lock();
+    fn freeze_if_nonempty(&self, state_lock: &MutexGuard<'_, ()>) -> Result<()> {
         if !self.state.read().memtable.is_empty() {
-            self.force_freeze_memtable(&state_lock)?;
+            self.force_freeze_memtable(state_lock)?;
         }
         Ok(())
     }
 
     pub(super) fn flush_one(&self) -> Result<()> {
-        self.freeze_if_nonempty()?;
-        self.try_flush_next_imm_memtable()?;
+        let state_lock = self.state_lock.lock();
+        self.freeze_if_nonempty(&state_lock)?;
+        self.try_flush_next_imm_memtable(&state_lock)?;
         Ok(())
     }
 
     pub(super) fn flush_all(&self) -> Result<()> {
-        self.freeze_if_nonempty()?;
-        while self.try_flush_next_imm_memtable()? {}
+        self.freeze_if_nonempty(&self.state_lock.lock())?;
+        // Release the lock between tables so writers and compaction can progress.
+        while self.try_flush_next_imm_memtable(&self.state_lock.lock())? {}
         Ok(())
     }
 
@@ -185,18 +186,14 @@ impl LsmStorageInner {
     /// Tests use this to assert that a flush actually took place.
     #[cfg(test)]
     pub fn force_flush_next_imm_memtable(&self) -> Result<()> {
-        let flushed = self.try_flush_next_imm_memtable()?;
+        let flushed = self.try_flush_next_imm_memtable(&self.state_lock.lock())?;
         assert!(flushed, "no immutable memtable to flush");
         Ok(())
     }
 
     /// Flush the earliest-created immutable memtable if one exists.
     /// Returns `Ok(true)` if a memtable was flushed, or `Ok(false)` if none remained.
-    fn try_flush_next_imm_memtable(&self) -> Result<bool> {
-        // Serialize flush/freeze state changes so two flushers cannot pick the
-        // same immutable memtable or publish SSTs in the wrong order.
-        let state_lock = self.state_lock.lock();
-
+    fn try_flush_next_imm_memtable(&self, state_lock: &MutexGuard<'_, ()>) -> Result<bool> {
         // Immutable memtables are stored from newest to oldest, so the last one
         // is the earliest memtable and should be flushed first.
         let Some(memtable_to_flush) = ({
@@ -217,7 +214,15 @@ impl LsmStorageInner {
             self.path_of_sst(sst_id),
         )?);
 
-        // Replace the immutable memtable with its SST in a single snapshot.
+        // Keep the immutable table and its WAL available until the new SST
+        // and its manifest record are durable. Readers can use the old snapshot
+        // throughout the I/O; state_lock prevents another layout change.
+        self.sync_dir()?;
+        self.manifest
+            .as_ref()
+            .unwrap()
+            .add_record(state_lock, ManifestRecord::Flush(sst_id))?;
+
         let mut guard = self.state.write();
         let mut snapshot = guard.as_ref().clone();
         let flushed_memtable = snapshot
@@ -236,29 +241,16 @@ impl LsmStorageInner {
             std::fs::remove_file(self.path_of_wal(sst_id))?;
         }
 
-        // The SST file is already durable; make sure its directory entry is too,
-        // then record the flush in the manifest and fsync the manifest.
-        self.sync_dir()?;
-        self.manifest
-            .as_ref()
-            .unwrap()
-            .add_record(&state_lock, ManifestRecord::Flush(sst_id))?;
-
         Ok(true)
     }
 
-    fn trigger_flush(&self) -> Result<()> {
-        let should_flush = {
-            let state = self.state.read();
-            !state.imm_memtables.is_empty()
-                && state.imm_memtables.len() + 1 > self.options.num_memtable_limit
-        };
-
-        if should_flush {
-            // A foreground flush may have drained the queue since the check.
-            self.try_flush_next_imm_memtable()?;
+    pub(crate) fn trigger_flush(&self) -> Result<()> {
+        // Check the limit under the same lock that protects selection and
+        // publication. A foreground flush may already have reduced the backlog.
+        let state_lock = self.state_lock.lock();
+        if self.state.read().imm_memtables.len() >= self.options.num_memtable_limit {
+            self.try_flush_next_imm_memtable(&state_lock)?;
         }
-
         Ok(())
     }
 

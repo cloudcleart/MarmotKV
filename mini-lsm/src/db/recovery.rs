@@ -109,8 +109,8 @@ pub(super) fn recover_or_create(
                     // Re-apply the compaction's effect on the level layout.
                     // `in_recovery = true`: the SSTs aren't open yet, so the
                     // controller must not look at their first keys here.
-                    let (new_state, _) =
-                        compaction_controller.apply_compaction_result(&state, &task, &output, true);
+                    let (new_state, _) = compaction_controller
+                        .apply_compaction_result(&state, &task, &output, true)?;
                     state = new_state;
                     next_sst_id = next_sst_id.max(output.iter().max().copied().unwrap_or_default());
                 }
