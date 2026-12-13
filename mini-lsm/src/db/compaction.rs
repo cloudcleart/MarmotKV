@@ -514,39 +514,4 @@ impl LsmStorageInner {
         }
         Ok(None)
     }
-
-    fn trigger_flush(&self) -> Result<()> {
-        let should_flush = {
-            let state = self.state.read();
-            !state.imm_memtables.is_empty()
-                && state.imm_memtables.len() + 1 > self.options.num_memtable_limit
-        };
-
-        if should_flush {
-            self.force_flush_next_imm_memtable()?;
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn spawn_flush_thread(
-        self: &Arc<Self>,
-        rx: crossbeam_channel::Receiver<()>,
-    ) -> Result<Option<std::thread::JoinHandle<()>>> {
-        let this = self.clone();
-        let handle = std::thread::spawn(move || {
-            let ticker = crossbeam_channel::tick(Duration::from_millis(50));
-            loop {
-                crossbeam_channel::select! {
-                    recv(ticker) -> _ => if let Err(e) = this.trigger_flush() {
-                        this.record_background_error("flush", &e);
-                        eprintln!("flush failed: {e:#}");
-                        return;
-                    },
-                    recv(rx) -> _ => return
-                }
-            }
-        });
-        Ok(Some(handle))
-    }
 }

@@ -26,6 +26,39 @@ use crate::{
 };
 
 #[test]
+fn test_force_flush_one_then_drain_all() {
+    let dir = tempdir().unwrap();
+    let mut options = LsmStorageOptions::default_for_no_compaction_test();
+    // Freeze on each put, well below the background flush threshold.
+    options.target_sst_size = 1;
+    let storage = MiniLsm::open(&dir, options.clone()).unwrap();
+    for key in [b"a", b"b", b"c"] {
+        storage.put(key, key).unwrap();
+    }
+
+    storage.force_flush().unwrap();
+    let stats = storage.storage_stats();
+    assert_eq!(stats.imm_memtable_count, 2);
+    assert_eq!(stats.l0_sst_count, 1);
+
+    storage.flush_all().unwrap();
+    let stats = storage.storage_stats();
+    assert_eq!(stats.imm_memtable_count, 0);
+    assert_eq!(stats.l0_sst_count, 3);
+
+    storage.force_flush().unwrap();
+    storage.flush_all().unwrap();
+    assert_eq!(storage.storage_stats().l0_sst_count, 3);
+    storage.close().unwrap();
+
+    let reopened = MiniLsm::open(&dir, options).unwrap();
+    assert_eq!(reopened.storage_stats().l0_sst_count, 3);
+    for key in [b"a", b"b", b"c"] {
+        assert_eq!(reopened.get(key).unwrap().as_deref(), Some(key.as_slice()));
+    }
+}
+
+#[test]
 fn test_storage_scan_reads_flushed_ssts() {
     let dir = tempdir().unwrap();
     let storage = Arc::new(
