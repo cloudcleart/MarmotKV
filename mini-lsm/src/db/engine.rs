@@ -163,6 +163,19 @@ pub enum CompactionFilter {
     Prefix(Bytes),
 }
 
+/// Read-only runtime statistics snapshot for observability and benchmark diagnostics.
+#[derive(Debug, Clone)]
+pub struct StorageStats {
+    pub active_memtable_bytes: usize,
+    pub imm_memtable_count: usize,
+    pub l0_sst_count: usize,
+    pub level_sst_counts: Vec<(usize, usize)>,
+    pub total_sst_count: usize,
+    pub total_sst_bytes: u64,
+    pub block_cache_capacity_blocks: u64,
+    pub compaction_pending: bool,
+}
+
 /// A thin wrapper for `LsmStorageInner` and the user interface for MiniLSM.
 pub struct MiniLsm {
     pub(crate) inner: Arc<LsmStorageInner>,
@@ -276,7 +289,20 @@ impl MiniLsm {
     /// Start the storage engine by either loading an existing directory or creating a new one if the directory does
     /// not exist.
     pub fn open(path: impl AsRef<Path>, options: LsmStorageOptions) -> Result<Arc<Self>> {
-        let inner = Arc::new(LsmStorageInner::open(path, options)?);
+        Self::open_with_block_cache_capacity(path, options, 1024)
+    }
+
+    /// Start the storage engine with an explicit block cache entry capacity (number of decoded blocks).
+    pub fn open_with_block_cache_capacity(
+        path: impl AsRef<Path>,
+        options: LsmStorageOptions,
+        block_cache_capacity_blocks: u64,
+    ) -> Result<Arc<Self>> {
+        let inner = Arc::new(LsmStorageInner::open_with_block_cache_capacity(
+            path,
+            options,
+            block_cache_capacity_blocks,
+        )?);
         let (tx1, rx) = crossbeam_channel::unbounded();
         let compaction_thread = inner.spawn_compaction_thread(rx)?;
         let (tx2, rx) = crossbeam_channel::unbounded();
@@ -289,6 +315,38 @@ impl MiniLsm {
             compaction_thread: Mutex::new(compaction_thread),
             shutdown_error: Mutex::new(None),
         }))
+    }
+
+    /// Return a read-only snapshot of memtable, SSTable, and pending compaction state.
+    pub fn storage_stats(&self) -> StorageStats {
+        let snapshot = {
+            let guard = self.inner.state.read();
+            Arc::clone(&guard)
+        };
+        let level_sst_counts = snapshot
+            .levels
+            .iter()
+            .map(|(level, ids)| (*level, ids.len()))
+            .collect::<Vec<_>>();
+        let total_sst_bytes = snapshot
+            .sstables
+            .values()
+            .map(|sst| sst.table_size())
+            .sum::<u64>();
+        let compaction_pending = match &self.inner.compaction_controller {
+            CompactionController::NoCompaction => false,
+            controller => controller.generate_compaction_task(&snapshot).is_some(),
+        };
+        StorageStats {
+            active_memtable_bytes: snapshot.memtable.approximate_size(),
+            imm_memtable_count: snapshot.imm_memtables.len(),
+            l0_sst_count: snapshot.l0_sstables.len(),
+            level_sst_counts,
+            total_sst_count: snapshot.sstables.len(),
+            total_sst_bytes,
+            block_cache_capacity_blocks: self.inner.block_cache_capacity_blocks,
+            compaction_pending,
+        }
     }
 
     pub fn new_txn(&self) -> Result<Arc<Transaction>> {
@@ -338,6 +396,20 @@ impl MiniLsm {
         Ok(())
     }
 
+    /// Safely freeze the active memtable (if non-empty) and flush all immutable memtables.
+    /// Safe to call concurrently with the background flush thread.
+    pub fn flush_all(&self) -> Result<()> {
+        let _operation_guard = self.inner.begin_operation()?;
+        {
+            let state_lock = self.inner.state_lock.lock();
+            if !self.inner.state.read().memtable.is_empty() {
+                self.inner.force_freeze_memtable(&state_lock)?;
+            }
+        }
+        while self.inner.try_flush_next_imm_memtable()? {}
+        Ok(())
+    }
+
     pub fn force_full_compaction(&self) -> Result<()> {
         let _operation_guard = self.inner.begin_operation()?;
         self.inner.force_full_compaction()
@@ -355,6 +427,7 @@ pub(crate) struct LsmStorageInner {
     pub(crate) state_lock: Mutex<()>,
     path: PathBuf,
     pub(crate) block_cache: Arc<BlockCache>,
+    pub(crate) block_cache_capacity_blocks: u64,
     next_sst_id: AtomicUsize,
     pub(crate) options: Arc<LsmStorageOptions>,
     pub(crate) compaction_controller: CompactionController,
@@ -406,11 +479,21 @@ impl LsmStorageInner {
 
     /// Start the storage engine by either loading an existing directory or creating a new one if the directory does
     /// not exist.
+    #[allow(dead_code)]
     pub(crate) fn open(path: impl AsRef<Path>, options: LsmStorageOptions) -> Result<Self> {
+        Self::open_with_block_cache_capacity(path, options, 1024)
+    }
+
+    pub(crate) fn open_with_block_cache_capacity(
+        path: impl AsRef<Path>,
+        options: LsmStorageOptions,
+        block_cache_capacity_blocks: u64,
+    ) -> Result<Self> {
         let path = path.as_ref();
         std::fs::create_dir_all(path)?;
         let mut state = LsmStorageState::create(&options);
-        let block_cache = Arc::new(BlockCache::new(1024));
+        let block_cache_capacity_blocks = block_cache_capacity_blocks.max(1);
+        let block_cache = Arc::new(BlockCache::new(block_cache_capacity_blocks));
         // SST ids start at 1; recovery bumps this past every id seen on disk.
         let mut next_sst_id = 1;
         let mut last_commit_ts = 0;
@@ -541,6 +624,7 @@ impl LsmStorageInner {
             state_lock: Mutex::new(()),
             path: path.to_path_buf(),
             block_cache,
+            block_cache_capacity_blocks,
             next_sst_id: AtomicUsize::new(next_sst_id),
             compaction_controller,
             manifest: Some(manifest),
@@ -799,19 +883,25 @@ impl LsmStorageInner {
 
     /// Force flush the earliest-created immutable memtable to disk
     pub fn force_flush_next_imm_memtable(&self) -> Result<()> {
+        let flushed = self.try_flush_next_imm_memtable()?;
+        assert!(flushed, "no immutable memtable to flush");
+        Ok(())
+    }
+
+    /// Flush the earliest-created immutable memtable if one exists.
+    /// Returns `Ok(true)` if a memtable was flushed, or `Ok(false)` if none remained.
+    pub(crate) fn try_flush_next_imm_memtable(&self) -> Result<bool> {
         // Serialize flush/freeze state changes so two flushers cannot pick the
         // same immutable memtable or publish SSTs in the wrong order.
         let state_lock = self.state_lock.lock();
 
         // Immutable memtables are stored from newest to oldest, so the last one
         // is the earliest memtable and should be flushed first.
-        let memtable_to_flush = {
+        let Some(memtable_to_flush) = ({
             let guard = self.state.read();
-            guard
-                .imm_memtables
-                .last()
-                .expect("no immutable memtable to flush")
-                .clone()
+            guard.imm_memtables.last().cloned()
+        }) else {
+            return Ok(false);
         };
 
         // Building the SST can be expensive, so do it without holding the state
@@ -860,7 +950,7 @@ impl LsmStorageInner {
             .unwrap()
             .add_record(&state_lock, ManifestRecord::Flush(sst_id))?;
 
-        Ok(())
+        Ok(true)
     }
 
     pub fn new_txn(self: &Arc<Self>) -> Result<Arc<Transaction>> {

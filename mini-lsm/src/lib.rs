@@ -21,7 +21,9 @@ pub use crate::db::compaction::{
     CompactionOptions, LeveledCompactionOptions, SimpleLeveledCompactionOptions,
     TieredCompactionOptions,
 };
-pub use crate::db::engine::{CompactionFilter, LsmStorageOptions, MiniLsm, WriteBatchRecord};
+pub use crate::db::engine::{
+    CompactionFilter, LsmStorageOptions, MiniLsm, StorageStats, WriteBatchRecord,
+};
 pub use crate::db::mvcc::txn::{Transaction, TxnIterator};
 pub use crate::iterators::StorageIterator;
 
