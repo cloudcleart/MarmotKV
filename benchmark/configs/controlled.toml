@@ -1,0 +1,29 @@
+# Controlled comparison profile: aligns configurable parameters across MarmotKV, Fjall, and RocksDB.
+profile = "controlled"
+num_entries = 1000000
+num_operations = 1000000
+scan_operations = 10000
+scan_length = 100
+key_size = 16
+value_size = 128
+seed = 42
+threads = 1
+repetitions = 5
+warmup_operations = 0
+benchmarks = ["fillseq", "fillrandom", "overwrite", "readrandom", "readmissing", "scanrandom"]
+engine_mode = "controlled"
+output_dir = "benchmark/results"
+stabilize_timeout_secs = 120
+
+[engine]
+block_size = 4096           # 4 KiB
+memtable_size = 16777216    # 16 MiB
+block_cache_size = 134217728 # 128 MiB
+compression = "disabled"
+kv_separation = false
+compaction = "leveled"
+wal = true
+sync_per_write = false
+bloom_bits_per_key = 10
+background_threads = 2
+max_write_buffer_number = 4
