@@ -1,0 +1,92 @@
+{
+  "fjall": {
+    "engine": "fjall",
+    "engine_version": "2.11.2",
+    "profile_mode": "controlled",
+    "comparability": "partially_comparable",
+    "durability_on_put": "os_page_cache (journal BufWriter flushed via PersistMode::Buffer on every put/delete)",
+    "parameters": {
+      "background_threads": "1 flush + 1 compaction",
+      "block_cache_bytes": "134217728",
+      "block_size_bytes": "4096",
+      "bloom_filter": "10 bits/key",
+      "compaction": "LeveledStrategy (l0_threshold=4, target_size=16777216, level_ratio=10)",
+      "compression": "None",
+      "kv_separation": "disabled",
+      "manual_journal_persist": "false",
+      "max_write_buffer_size_bytes": "67108864",
+      "memtable_size_bytes": "16777216",
+      "sync_per_write": "false",
+      "transaction_semantics": "non-transactional Keyspace (MVCC seqno per op)",
+      "wal_enabled": "true (journal always on)",
+      "write_batch_size": "1 (single-op API)"
+    },
+    "notes": [
+      "Fjall 2.11.2 selected for MSRV compatibility with local rustc 1.89.0 (fjall 3.x requires rustc >= 1.90.0).",
+      "With manual_journal_persist=false, every insert/remove flushes the 8 KiB journal BufWriter to OS Page Cache (write() syscall), matching RocksDB WAL durability but stronger than MarmotKV's userspace-buffered WAL.",
+      "Shared block cache (quick_cache) caches both data and index blocks within the configured byte budget.",
+      "Write backpressure active: slows/halts foreground writers on L0 run buildup (>=20 / >=32) or write buffer saturation."
+    ]
+  },
+  "marmotkv": {
+    "engine": "marmotkv",
+    "engine_version": "0.2.0",
+    "profile_mode": "controlled",
+    "comparability": "partially_comparable",
+    "durability_on_put": "userspace_bufwriter_8KiB (no flush() per put; synced on memtable freeze)",
+    "parameters": {
+      "background_threads": "2 (1 flush + 1 compaction, 50ms polling ticker)",
+      "block_cache_approx_bytes": "134217728",
+      "block_cache_capacity_blocks": "32768",
+      "block_size_bytes": "4096",
+      "bloom_filter": "1% FPR (~10 bits/key, FarmHash32)",
+      "compaction": "Leveled(LeveledCompactionOptions { level_size_multiplier: 10, level0_file_num_compaction_trigger: 4, max_levels: 4, base_level_size_mb: 64 })",
+      "compression": "disabled (prefix-key only)",
+      "kv_separation": "disabled (unsupported)",
+      "memtable_size_bytes": "16777216",
+      "num_memtable_limit": "4",
+      "sync_per_write": "false",
+      "target_sst_size_bytes": "16777216",
+      "transaction_semantics": "MVCC Snapshot Isolation (always on, serializable=false)",
+      "userspace_wal_buffer_bytes": "8192",
+      "wal_enabled": "true",
+      "write_batch_size": "1 (single-op API)"
+    },
+    "notes": [
+      "WAL uses an 8 KiB userspace BufWriter without per-write flush(); put() returns while data is in userspace buffer (not OS Page Cache), unlike Fjall/RocksDB which flush to OS Page Cache per write.",
+      "Memtable freeze (force_freeze_memtable) synchronously runs wal.sync_all() + MANIFEST fsync + dir fsync on the foreground writer thread, causing periodic tail latency spikes.",
+      "No foreground write stall/backpressure: burst writes can accumulate immutable memtables faster than the 1-flush-per-50ms background ticker.",
+      "Block cache is entry-counted (32768 decoded blocks ≈ 128 MiB data payload plus Block Vec/Arc overhead).",
+      "MVCC is always enabled (serializable=false -> Snapshot Isolation); every get() creates a Transaction and LsmIterator."
+    ]
+  },
+  "rocksdb": {
+    "engine": "rocksdb",
+    "engine_version": "0.24.0 (rocksdb 10.4.2)",
+    "profile_mode": "controlled",
+    "comparability": "partially_comparable",
+    "durability_on_put": "os_page_cache (WAL appended and flushed via write() syscall on every put/delete)",
+    "parameters": {
+      "background_threads": "2 max_background_jobs",
+      "block_cache_bytes": "134217728",
+      "block_size_bytes": "4096",
+      "bloom_filter": "10 bits/key (full filter)",
+      "compaction": "leveled (l0_trigger=4, level_base=64MiB, multiplier=10, dynamic_level_bytes=true)",
+      "compression": "None",
+      "kv_separation": "disabled (BlobDB off)",
+      "manual_wal_flush": "false",
+      "max_write_buffer_number": "4",
+      "memtable_size_bytes": "16777216",
+      "sync_per_write": "false",
+      "target_sst_size_bytes": "16777216",
+      "transaction_semantics": "non-transactional DB (atomic single-op sequence numbers)",
+      "wal_enabled": "true",
+      "write_batch_size": "1 (single-op API)"
+    },
+    "notes": [
+      "With wal_enabled=true, sync_per_write=false, and manual_wal_flush=false, each put writes to WAL and flushes to OS Page Cache (write() syscall), matching Fjall but stronger than MarmotKV's userspace BufWriter.",
+      "Includes full write stall/stop backpressure on L0 buildup (slowdown=20, stop=36) and immutable memtable saturation.",
+      "Compiled via C++ FFI (librocksdb-sys 0.17.3 / RocksDB 10.4.2); scan() uses raw_iterator() to stream slices without per-entry Rust heap allocations."
+    ]
+  }
+}
