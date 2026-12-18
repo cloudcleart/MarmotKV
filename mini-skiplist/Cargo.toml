@@ -7,3 +7,11 @@ publish = false
 
 [dependencies]
 rand = "0.10"
+
+[[bench]]
+name = "timing"
+harness = false
+
+[[bench]]
+name = "memory"
+harness = false
