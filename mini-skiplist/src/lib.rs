@@ -2,6 +2,11 @@
 //! the vector never invalidates a link.
 #![forbid(unsafe_code)]
 
+use std::ops::RangeBounds;
+
+mod iterator;
+pub use iterator::{RangeIterator, SkipListIterator};
+
 /// Levels are numbered from 0 to MAX_HEIGHT - 1.
 const MAX_HEIGHT: usize = 16;
 type Link = Option<usize>;
@@ -71,6 +76,11 @@ impl<K, V> SkipList<K, V> {
         let first = &self.nodes[self.head[0]?];
         Some((&first.key, &first.value))
     }
+
+    /// Iterate in ascending key order, starting at the smallest key.
+    pub fn iter(&self) -> SkipListIterator<'_, K, V> {
+        SkipListIterator::new(self)
+    }
 }
 
 impl<K: Ord, V> SkipList<K, V> {
@@ -99,10 +109,15 @@ impl<K: Ord, V> SkipList<K, V> {
         predecessors
     }
 
+    /// Index of the first key greater than or equal to the target.
+    fn lower_bound_index(&self, key: &K) -> Link {
+        let prev = self.find_predecessors(key);
+        self.successor(prev[0], 0)
+    }
+
     /// Return the value for an exact key match.
     pub fn get(&self, key: &K) -> Option<&V> {
-        let prev = self.find_predecessors(key);
-        let node = &self.nodes[self.successor(prev[0], 0)?];
+        let node = &self.nodes[self.lower_bound_index(key)?];
         (node.key == *key).then_some(&node.value)
     }
 
@@ -127,6 +142,23 @@ impl<K: Ord, V> SkipList<K, V> {
             self.nodes[index].next[level] = link.replace(index);
         }
         None
+    }
+
+    /// Iterate over the entries within the given bounds.
+    ///
+    /// # Panics
+    /// Panics if the start exceeds the end or both bounds exclude the same key.
+    ///
+    /// ```
+    /// use mini_skiplist::SkipList;
+    /// let mut list = SkipList::new();
+    /// list.insert(10, "a");
+    /// list.insert(20, "b");
+    /// list.insert(30, "c");
+    /// assert_eq!(list.scan(10..30).collect::<Vec<_>>(), [(&10, &"a"), (&20, &"b")]);
+    /// ```
+    pub fn scan<R: RangeBounds<K>>(&self, bounds: R) -> RangeIterator<'_, K, V, R> {
+        RangeIterator::scan_range(self, bounds)
     }
 }
 

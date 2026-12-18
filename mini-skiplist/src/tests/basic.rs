@@ -1,4 +1,4 @@
-use super::*;
+use crate::*;
 
 #[test]
 fn empty_head_needs_no_sentinel_key() {
