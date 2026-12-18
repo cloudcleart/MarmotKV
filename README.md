@@ -1,12 +1,15 @@
 <h1><img src="diagrams/marmotkv-logo.svg" alt="MarmotKV logo" width="38" height="38" align="absmiddle" />&nbsp;&nbsp;MarmotKV</h1>
 
+<p><strong>English</strong> | <a href="README.zh-CN.md">简体中文</a></p>
+
 A standalone Rust implementation of an embedded LSM-tree key-value storage engine
 with MVCC, multi-strategy compaction, batch crash recovery, and graceful shutdown.
 
 > **Upstream attribution**: Derived from [skyzh/mini-lsm](https://github.com/skyzh/mini-lsm),
 > the Mini-LSM project created by Alex Chi (`skyzh`). This repository reorganizes,
 > completes, and streamlines the engine with full compaction strategies, MVCC
-> transactions, graceful shutdown lifecycle management, and unified test suites.
+> transactions, graceful shutdown lifecycle management, unified test suites, and a
+> real-dataset benchmark framework.
 
 ## Architecture
 
@@ -18,6 +21,7 @@ The public Rust API is exported from `mini-lsm/src/lib.rs`. The engine is organi
 - [table](mini-lsm/src/table/) builds and reads SSTs, including their blocks, Bloom filters, and block cache.
 - [internal_key.rs](mini-lsm/src/internal_key.rs) defines versioned keys and their sort order.
 - [iterators](mini-lsm/src/iterators/) defines the storage iterator interface and implements two-way and multi-way merges.
+- [benchmark](benchmark/) provides a reproducible benchmark framework comparing MarmotKV against Fjall and RocksDB on real public datasets.
 
 ## Features
 
@@ -57,6 +61,25 @@ cargo run --bin compaction-simulator -- leveled
 
 The engine implementation lives under `mini-lsm/src`, with integration and unit
 tests under `mini-lsm/src/tests`.
+
+## Benchmarks
+
+The workspace includes a standalone [benchmark](benchmark/README.md) crate that evaluates **MarmotKV**, **Fjall** (Rust), and **RocksDB** (C++) under controlled parameters across two real-world public datasets:
+
+1. **Tranco Top 1M + YCSB A–F** (`Zipfian θ = 0.99`, reversed-domain keys, verifiable variable-length values).
+2. **Twitter Production Cache Trace Replay** (OSDI '20 `cluster052` / `cluster048` / `cluster012`, 1M requests per cluster with full per-key oracle verification).
+
+Quick start:
+
+```bash
+# Download public datasets into benchmark/datasets/
+bash benchmark/scripts/download_datasets.sh
+
+# Run smoke verification across all 3 engines
+ENGINE=all CONFIG=benchmark/configs/smoke.toml benchmark/scripts/run_benchmark.sh
+```
+
+See the [Benchmark Framework Guide](benchmark/README.md) ([中文指南](benchmark/README.zh-CN.md)) and the [Performance Analysis Report](benchmark/PERFORMANCE_ANALYSIS.md) for full methodology, fairness audit, charts, and empirical findings.
 
 ## License
 

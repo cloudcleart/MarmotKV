@@ -16,8 +16,7 @@ use crate::metrics::result::{
     summarize_runs,
 };
 use crate::reporter::{console, csv as csv_reporter, report};
-use crate::workload::generator::WorkloadPlan;
-use crate::workload::{execute_workload, preload_dataset, run_warmup};
+use crate::workload::{WorkloadPlan, execute_workload, prepare_workload};
 
 pub struct RunArtifacts {
     pub run_id: String,
@@ -62,19 +61,15 @@ impl BenchmarkRunner {
         })?;
         std::fs::create_dir_all(run_dir.join("charts"))?;
 
-        // Step 2: Pre-generate deterministic workload plans shared identically across all engines.
+        // Pre-load datasets & deterministic operation streams shared identically across all engines.
         let mut plans: BTreeMap<WorkloadKind, WorkloadPlan> = BTreeMap::new();
         for &workload in &self.config.benchmarks {
             let plan = WorkloadPlan::generate(workload, &self.config)?;
             println!(
-                "[plan] workload={:<11} digest={} (N={}, M={}, scan_ops={}, L={}, seed={})",
+                "[plan] workload={:<11} digest={} ({})",
                 workload,
-                plan.digest,
-                self.config.num_entries,
-                self.config.num_operations,
-                self.config.scan_operations,
-                self.config.scan_length,
-                self.config.seed
+                plan.digest(),
+                plan.summary_banner()
             );
             plans.insert(workload, plan);
         }
@@ -82,7 +77,6 @@ impl BenchmarkRunner {
         let mut measured_runs = Vec::new();
         let mut engine_configs: BTreeMap<String, EffectiveEngineConfig> = BTreeMap::new();
 
-        // Rotate engine order across repetitions to reduce thermal, OS page-cache, and ordering bias.
         for rep_idx in 0..self.config.repetitions {
             let repetition = rep_idx + 1;
             let mut rotated = self.engines.clone();
@@ -131,7 +125,6 @@ impl BenchmarkRunner {
             measured_runs.iter().map(|m| m.record.clone()).collect();
         let summary_records = summarize_runs(&measured_runs)?;
 
-        // Persist all run artifacts cleanly.
         self.write_artifacts(
             &run_dir,
             &env,
@@ -161,11 +154,11 @@ impl BenchmarkRunner {
         repetition: usize,
         git_commit: &str,
     ) -> Result<(MeasuredRun, Option<EffectiveEngineConfig>)> {
-        // Step 3: Isolated temporary DB directory (RAII cleanup guaranteed even on error/panic).
+        let kind = plan.kind();
         let temp_dir = create_isolated_temp_dir(
             self.config.data_dir.as_deref(),
             engine_kind,
-            plan.kind,
+            kind,
             repetition,
         )?;
         let db_path = temp_dir.path().to_path_buf();
@@ -179,37 +172,31 @@ impl BenchmarkRunner {
 
         let stabilize_timeout = Duration::from_secs(self.config.stabilize_timeout_secs);
 
-        // Step 4 & 5: Preload + Stabilize background tasks (not timed).
-        if plan.kind.requires_preload() {
-            preload_dataset(engine.as_ref(), &self.config)?;
-            if let Some(diag) = engine.diagnostics() {
-                let stab = diag.stabilize(stabilize_timeout)?;
-                if !stab.settled {
-                    eprintln!(
-                        "  [warn] pre-workload stabilization did not fully settle for {}/{} within {}s: {}",
-                        engine_kind, plan.kind, self.config.stabilize_timeout_secs, stab.note
-                    );
-                }
+        // Untimed preload (Tranco 1M) or trace warm-in (Twitter first 20%) + stabilization.
+        let mut prepared = prepare_workload(engine.as_ref(), &self.config, plan)?;
+        if (kind.requires_tranco_preload() || kind.is_twitter())
+            && let Some(diag) = engine.diagnostics()
+        {
+            let stab = diag.stabilize(stabilize_timeout)?;
+            if !stab.settled {
+                eprintln!(
+                    "  [warn] pre-workload stabilization did not fully settle for {}/{} within {}s: {}",
+                    engine_kind, kind, self.config.stabilize_timeout_secs, stab.note
+                );
             }
         }
 
-        // Step 6: Optional warmup (not timed).
-        if !plan.warmup_targets.is_empty() {
-            run_warmup(engine.as_ref(), &self.config, &plan.warmup_targets)?;
-        }
+        // Timed foreground workload execution + correctness verification.
+        let exec = execute_workload(engine.as_ref(), &self.config, plan, &mut prepared)?;
 
-        // Steps 7-11: Reset metrics, measure foreground workload, verify correctness.
-        let exec = execute_workload(engine.as_ref(), &self.config, plan)?;
-
-        // Step 12: Capture post-measurement background backlog snapshot immediately.
+        // Immediate post-run backlog snapshot.
         let backlog_after_run = engine
             .diagnostics()
             .map(|d| d.backlog_snapshot().note)
             .unwrap_or_else(|| "unavailable".to_string());
 
-        // For write workloads, also measure how long background flush/compaction takes to drain
-        // AFTER foreground measurement stopped (kept strictly separate from foreground elapsed_seconds).
-        let post_drain_seconds = if plan.kind.is_write_workload() {
+        // For workloads with writes, measure post-measurement background drain separately.
+        let post_drain_seconds = if kind.has_writes() {
             if let Some(diag) = engine.diagnostics() {
                 let drain_t0 = Instant::now();
                 let _ = diag.stabilize(stabilize_timeout)?;
@@ -221,10 +208,7 @@ impl BenchmarkRunner {
             0.0
         };
 
-        // Step 14: Close database cleanly before directory cleanup.
         engine.close()?;
-
-        // Step 15: Explicitly drop isolated temp_dir (also runs automatically on early return).
         drop(temp_dir);
 
         let latency = exec.collector.latency_summary_us();
@@ -245,17 +229,17 @@ impl BenchmarkRunner {
             git_commit: git_commit.to_string(),
             engine: engine_kind.as_str().to_string(),
             engine_version,
-            workload: plan.kind.as_str().to_string(),
+            workload: kind.as_str().to_string(),
             profile: self.config.profile.clone(),
             repetition,
             seed: self.config.seed,
             threads: self.config.threads,
-            num_entries: self.config.num_entries,
+            num_entries: plan.dataset_entries(),
             operations: exec.collector.total_ops,
-            key_size: self.config.key_size,
-            value_size: self.config.value_size,
-            scan_length: if plan.kind == WorkloadKind::ScanRandom {
-                self.config.scan_length
+            key_size: plan.avg_key_size(),
+            value_size: plan.avg_value_size(),
+            scan_length: if kind == WorkloadKind::YcsbE {
+                self.config.max_scan_length
             } else {
                 0
             },
@@ -274,7 +258,7 @@ impl BenchmarkRunner {
             entries_per_sec,
             errors: exec.collector.failed_ops,
             validation_status,
-            sequence_digest: plan.digest.clone(),
+            sequence_digest: plan.digest().to_string(),
             post_drain_seconds,
             backlog_after_run,
         };

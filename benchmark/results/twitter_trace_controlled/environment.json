@@ -1,0 +1,19 @@
+{
+  "os": "macos",
+  "os_version": "Darwin 27.2.0",
+  "cpu": "Apple M1",
+  "cpu_cores": 8,
+  "architecture": "aarch64",
+  "physical_memory_bytes": 8589934592,
+  "physical_memory_gib": 8.0,
+  "rust_version": "rustc 1.89.0 (29483883e 2025-08-04)",
+  "cargo_version": "cargo 1.89.0 (c24e10642 2025-06-23)",
+  "git_commit": "9670f63d1a05",
+  "git_dirty": true,
+  "build_profile": "release",
+  "engine_versions": {
+    "fjall": "2.11.2",
+    "marmotkv": "0.2.0",
+    "rocksdb": "0.24.0 (rocksdb 10.4.2)"
+  }
+}

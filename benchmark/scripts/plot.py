@@ -51,20 +51,28 @@ ENGINE_EDGES = {
 }
 
 WORKLOAD_ORDER = [
-    "fillseq",
-    "fillrandom",
-    "overwrite",
-    "readrandom",
-    "readmissing",
-    "scanrandom",
+    "ycsb-load",
+    "ycsb-a",
+    "ycsb-b",
+    "ycsb-c",
+    "ycsb-d",
+    "ycsb-e",
+    "ycsb-f",
+    "twitter-c52",
+    "twitter-c48",
+    "twitter-c12",
 ]
 WORKLOAD_LABELS = {
-    "fillseq": "fillseq",
-    "fillrandom": "fillrandom",
-    "overwrite": "overwrite",
-    "readrandom": "readrandom",
-    "readmissing": "readmissing",
-    "scanrandom": "scanrandom",
+    "ycsb-load": "YCSB-Load",
+    "ycsb-a": "YCSB-A\n(50R/50U)",
+    "ycsb-b": "YCSB-B\n(95R/5U)",
+    "ycsb-c": "YCSB-C\n(100R)",
+    "ycsb-d": "YCSB-D\n(95R/5I Latest)",
+    "ycsb-e": "YCSB-E\n(95S/5I)",
+    "ycsb-f": "YCSB-F\n(50R/50RMW)",
+    "twitter-c52": "Twitter-c52\n(92R/7W/1D)",
+    "twitter-c48": "Twitter-c48\n(53R/47W)",
+    "twitter-c12": "Twitter-c12\n(20R/80W)",
 }
 
 
@@ -145,13 +153,24 @@ def load_metadata(run_dir: Path) -> Tuple[str, str]:
     dataset_desc = ""
     if raw_path.exists():
         with raw_path.open("r", encoding="utf-8", newline="") as f:
-            first = next(csv.DictReader(f), None)
-        if first:
-            n = int(first["num_entries"])
-            ks = int(first["key_size"])
-            vs = int(first["value_size"])
+            raw_rows = list(csv.DictReader(f))
+        if raw_rows:
+            first = raw_rows[0]
             profile = first["profile"]
-            dataset_desc = f"profile={profile} · N={n:,} · {ks}B key / {vs}B value"
+            unique_wls = {r["workload"] for r in raw_rows}
+            unique_ns = {int(r["num_entries"]) for r in raw_rows}
+            unique_vs = {int(r["value_size"]) for r in raw_rows}
+            if profile == "twitter_trace" or (len(unique_ns) > 1 and len(unique_vs) > 1):
+                ops = int(first["operations"])
+                dataset_desc = (
+                    f"profile={profile} · {len(unique_wls)} production clusters · "
+                    f"{ops:,} measured ops/cluster (20% warm-in)"
+                )
+            else:
+                n = int(first["num_entries"])
+                ks = int(first["key_size"])
+                vs = int(first["value_size"])
+                dataset_desc = f"profile={profile} · keys={n:,} · avg {ks}B key / {vs}B value"
     return dataset_desc, env_desc
 
 
@@ -286,6 +305,10 @@ def plot_grouped_metric(
         ylabel_final = f"{ylabel} (log scale)"
     else:
         ax.set_ylim(bottom=0, top=max(all_vals) * 1.28 if all_vals else 1.0)
+        if all_vals and max(all_vals) >= 10_000:
+            ax.yaxis.set_major_formatter(
+                ticker.FuncFormatter(lambda val, _: "0" if val == 0 else fmt_compact(val))
+            )
         ylabel_final = ylabel
 
     ax.set_xticks(x)
@@ -308,7 +331,8 @@ def plot_latency_quantiles(
 ) -> None:
     ncols = min(3, len(workloads))
     nrows = math.ceil(len(workloads) / ncols)
-    fig, axes = plt.subplots(nrows, ncols, figsize=(12.2, 4.1 * nrows), squeeze=False)
+    fig_h = max(5.4, 4.1 * nrows)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(12.2, fig_h), squeeze=False)
 
     quantiles = [
         ("p50_us_median", "P50"),
@@ -364,19 +388,22 @@ def plot_latency_quantiles(
     for idx in range(len(workloads), nrows * ncols):
         axes[idx // ncols][idx % ncols].axis("off")
 
+    title_y = 1.0 - (0.14 / fig_h)
+    subtitle_y = 1.0 - (0.46 / fig_h)
+    top_rect = 1.0 - (0.88 / fig_h)
     handles, labels = axes[0][0].get_legend_handles_labels()
     fig.legend(
         handles,
         labels,
         loc="upper right",
-        bbox_to_anchor=(0.98, 0.98),
+        bbox_to_anchor=(0.98, title_y + 0.01),
         ncol=len(engines),
         frameon=True,
     )
     fig.suptitle(
         "Operation Latency Distribution (P50 / P95 / P99, Median Across Repetitions)",
         x=0.05,
-        y=0.99,
+        y=title_y,
         ha="left",
         fontsize=14,
         fontweight="bold",
@@ -384,12 +411,12 @@ def plot_latency_quantiles(
     )
     fig.text(
         0.05,
-        0.945,
+        subtitle_y,
         f"{subtitle} · Lower is better",
         fontsize=9.5,
         color=INK_SECONDARY,
     )
-    fig.tight_layout(rect=[0.0, 0.0, 1.0, 0.92])
+    fig.tight_layout(rect=[0.0, 0.0, 1.0, top_rect])
     save_fig(fig, out_dir, "03_latency_quantiles")
 
 

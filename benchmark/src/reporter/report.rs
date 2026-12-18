@@ -51,13 +51,15 @@ pub fn write_markdown_report(
     );
     let _ = writeln!(
         md,
-        "- **Dataset**: `N = {}`, `M = {}`, `scan_ops = {}`, `L = {}`, `key = {}B`, `value = {}B`, `seed = {}`, `threads = {}`, `repetitions = {}`\n",
+        "- **Dataset & Workload Parameters**: `N = {}`, `M = {}`, `scan_ops = {}`, `max_scan_len = {}`, `val_range = {}..={}B`, `zipf_theta = {:.2}`, `trace_warmup = {:.0}%`, `seed = {}`, `threads = {}`, `repetitions = {}`\n",
         config.num_entries,
         config.num_operations,
         config.scan_operations,
-        config.scan_length,
-        config.key_size,
-        config.value_size,
+        config.max_scan_length,
+        config.min_value_size,
+        config.max_value_size,
+        config.zipf_theta,
+        config.trace_warmup_fraction * 100.0,
         config.seed,
         config.threads,
         config.repetitions

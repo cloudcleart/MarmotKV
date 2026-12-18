@@ -12,10 +12,10 @@ use benchmark::runner::BenchmarkRunner;
 #[derive(Parser, Debug)]
 #[command(
     name = "benchmark",
-    about = "Extensible, reproducible LSM-tree storage engine benchmark framework (MarmotKV, Fjall, RocksDB)"
+    about = "Real-world LSM-tree storage engine benchmark suite (Tranco 1M + YCSB Zipfian & Twitter Cache Trace Replay)"
 )]
 struct Cli {
-    /// Storage engine(s) to benchmark: marmotkv, fjall, rocksdb, all, or comma-separated list.
+    /// Storage engine(s): marmotkv, fjall, rocksdb, all, or comma-separated list.
     #[arg(long, default_value = "marmotkv")]
     engine: String,
 
@@ -23,33 +23,33 @@ struct Cli {
     #[arg(long)]
     config: Option<PathBuf>,
 
-    /// Comma-separated workloads (fillseq,fillrandom,overwrite,readrandom,readmissing,scanrandom).
+    /// Comma-separated workloads (ycsb-load,ycsb-a..ycsb-f,twitter-c52,twitter-c48,twitter-c12).
     #[arg(long)]
     benchmarks: Option<String>,
 
-    /// Number of distinct keys N.
+    /// Number of Tranco domain keys N loaded for YCSB workloads.
     #[arg(long)]
-    num_entries: Option<u64>,
+    num_entries: Option<usize>,
 
-    /// Number of test operations M (for overwrite, readrandom, readmissing).
+    /// Number of operations M (for YCSB A-D/F or total Twitter trace rows loaded).
     #[arg(long)]
-    num_operations: Option<u64>,
+    num_operations: Option<usize>,
 
-    /// Number of range scan operations (for scanrandom).
+    /// Number of operations for YCSB-E (short range scan + insert).
     #[arg(long)]
-    scan_operations: Option<u64>,
+    scan_operations: Option<usize>,
 
-    /// Number of entries per range scan L.
+    /// Maximum scan length for YCSB-E.
     #[arg(long)]
-    scan_length: Option<usize>,
+    max_scan_length: Option<usize>,
 
-    /// Key size in bytes (>= 8).
+    /// Zipfian theta parameter for YCSB workloads (default 0.99).
     #[arg(long)]
-    key_size: Option<usize>,
+    zipf_theta: Option<f64>,
 
-    /// Value size in bytes (>= 1).
+    /// Warm-in fraction for Twitter trace replay (0.0..0.9).
     #[arg(long)]
-    value_size: Option<usize>,
+    trace_warmup_fraction: Option<f64>,
 
     /// Deterministic random seed.
     #[arg(long)]
@@ -62,10 +62,6 @@ struct Cli {
     /// Number of repetitions per (engine, workload).
     #[arg(long)]
     repetitions: Option<usize>,
-
-    /// Optional warmup read operations before preloaded workloads.
-    #[arg(long)]
-    warmup_operations: Option<u64>,
 
     /// Output root directory for benchmark artifacts.
     #[arg(long)]
@@ -145,14 +141,14 @@ fn main() -> Result<()> {
     if let Some(v) = cli.scan_operations {
         config.scan_operations = v;
     }
-    if let Some(v) = cli.scan_length {
-        config.scan_length = v;
+    if let Some(v) = cli.max_scan_length {
+        config.max_scan_length = v;
     }
-    if let Some(v) = cli.key_size {
-        config.key_size = v;
+    if let Some(v) = cli.zipf_theta {
+        config.zipf_theta = v;
     }
-    if let Some(v) = cli.value_size {
-        config.value_size = v;
+    if let Some(v) = cli.trace_warmup_fraction {
+        config.trace_warmup_fraction = v;
     }
     if let Some(v) = cli.seed {
         config.seed = v;
@@ -162,9 +158,6 @@ fn main() -> Result<()> {
     }
     if let Some(v) = cli.repetitions {
         config.repetitions = v;
-    }
-    if let Some(v) = cli.warmup_operations {
-        config.warmup_operations = v;
     }
     if let Some(v) = cli.output_dir {
         config.output_dir = v;

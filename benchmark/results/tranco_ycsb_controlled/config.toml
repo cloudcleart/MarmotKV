@@ -1,0 +1,41 @@
+profile = "tranco_ycsb"
+num_entries = 1000000
+num_operations = 1000000
+scan_operations = 20000
+max_scan_length = 100
+min_value_size = 64
+max_value_size = 512
+zipf_theta = 0.99
+trace_warmup_fraction = 0.2
+tranco_path = "benchmark/datasets/tranco/top-1m.csv"
+twitter_c52_path = "benchmark/datasets/twitter/cluster052.csv"
+twitter_c48_path = "benchmark/datasets/twitter/cluster048.csv"
+twitter_c12_path = "benchmark/datasets/twitter/cluster012.csv"
+seed = 42
+threads = 1
+repetitions = 3
+benchmarks = [
+    "ycsb-load",
+    "ycsb-a",
+    "ycsb-b",
+    "ycsb-c",
+    "ycsb-d",
+    "ycsb-e",
+    "ycsb-f",
+]
+engine_mode = "controlled"
+output_dir = "benchmark/results"
+stabilize_timeout_secs = 120
+
+[engine]
+block_size = 4096
+memtable_size = 16777216
+block_cache_size = 134217728
+compression = "disabled"
+kv_separation = false
+compaction = "leveled"
+wal = true
+sync_per_write = false
+bloom_bits_per_key = 10
+background_threads = 2
+max_write_buffer_number = 4

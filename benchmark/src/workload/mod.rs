@@ -1,19 +1,17 @@
-pub mod fill;
-pub mod generator;
-pub mod overwrite;
-pub mod read;
-pub mod scan;
+pub mod tranco;
+pub mod twitter;
+pub mod ycsb;
+pub mod zipf;
 
-use std::time::Instant;
+use anyhow::{Result, bail};
 
-use anyhow::Result;
-
-use crate::config::BenchmarkConfig;
+use crate::config::{BenchmarkConfig, WorkloadKind};
 use crate::engine::KvEngine;
 use crate::metrics::collector::MetricsCollector;
-use crate::workload::generator::{
-    WorkloadPlan, encode_key, existing_key_raw, fill_deterministic_value,
+use crate::workload::twitter::{
+    TwitterOracle, TwitterTracePlan, run_twitter_trace, warmup_twitter_trace,
 };
+use crate::workload::ycsb::{YcsbPlan, preload_tranco, run_ycsb};
 
 #[derive(Debug, Clone)]
 pub struct VerificationOutcome {
@@ -28,102 +26,136 @@ pub struct ExecutionStats {
     pub verification: VerificationOutcome,
 }
 
-/// Preload `N` sequential keys (`2*0, 2*1, ..., 2*(N-1)`) with version `0`.
-/// Not included in measured workload time.
-pub fn preload_dataset(engine: &dyn KvEngine, config: &BenchmarkConfig) -> Result<()> {
-    let mut key_buf = vec![0u8; config.key_size];
-    let mut val_buf = vec![0u8; config.value_size];
-    for idx in 0..config.num_entries {
-        let raw_key = existing_key_raw(idx);
-        encode_key(raw_key, &mut key_buf);
-        fill_deterministic_value(raw_key, config.seed, 0, &mut val_buf);
-        engine.put(&key_buf, &val_buf)?;
-    }
-    Ok(())
+#[derive(Debug, Clone)]
+pub enum WorkloadPlan {
+    Ycsb(YcsbPlan),
+    Twitter(TwitterTracePlan),
 }
 
-/// Optional read-only warmup phase (not timed) for preloaded workloads.
-pub fn run_warmup(engine: &dyn KvEngine, config: &BenchmarkConfig, targets: &[u64]) -> Result<()> {
-    if targets.is_empty() {
-        return Ok(());
+impl WorkloadPlan {
+    pub fn generate(kind: WorkloadKind, config: &BenchmarkConfig) -> Result<Self> {
+        config.validate()?;
+        if kind.is_ycsb() {
+            Ok(Self::Ycsb(YcsbPlan::generate(kind, config)?))
+        } else if let Some(path) = config.twitter_trace_path(kind) {
+            Ok(Self::Twitter(TwitterTracePlan::load(kind, path, config)?))
+        } else {
+            bail!("unsupported workload kind: {kind}")
+        }
     }
-    let mut key_buf = vec![0u8; config.key_size];
-    for &idx in targets {
-        encode_key(existing_key_raw(idx), &mut key_buf);
-        let _ = engine.get(&key_buf)?;
+
+    pub fn kind(&self) -> WorkloadKind {
+        match self {
+            Self::Ycsb(p) => p.kind,
+            Self::Twitter(p) => p.kind,
+        }
     }
-    Ok(())
+
+    pub fn digest(&self) -> &str {
+        match self {
+            Self::Ycsb(p) => &p.digest,
+            Self::Twitter(p) => &p.digest,
+        }
+    }
+
+    pub fn avg_key_size(&self) -> usize {
+        match self {
+            Self::Ycsb(p) => p.avg_key_size,
+            Self::Twitter(p) => p.avg_key_size,
+        }
+    }
+
+    pub fn avg_value_size(&self) -> usize {
+        match self {
+            Self::Ycsb(p) => p.avg_value_size,
+            Self::Twitter(p) => p.avg_value_size,
+        }
+    }
+
+    pub fn dataset_entries(&self) -> u64 {
+        match self {
+            Self::Ycsb(p) => p.num_preloaded as u64,
+            Self::Twitter(p) => p.unique_keys.len() as u64,
+        }
+    }
+
+    pub fn summary_banner(&self) -> String {
+        match self {
+            Self::Ycsb(p) => format!(
+                "Tranco+YCSB N={}, ops={}, avg_key={}B, avg_val={}B",
+                p.num_preloaded,
+                if p.kind == WorkloadKind::YcsbLoad {
+                    p.load_order.len()
+                } else {
+                    p.ops.len()
+                },
+                p.avg_key_size,
+                p.avg_value_size
+            ),
+            Self::Twitter(p) => format!(
+                "TwitterTrace unique_keys={}, warmup={}, measured={}, avg_key={}B, avg_val={}B",
+                p.unique_keys.len(),
+                p.warmup_ops.len(),
+                p.measured_ops.len(),
+                p.avg_key_size,
+                p.avg_value_size
+            ),
+        }
+    }
 }
 
-/// Execute the timed measurement phase and post-run correctness verification for any workload.
+/// Prepared per-run state produced during untimed preload / warm-in.
+pub enum PreparedState {
+    None,
+    Twitter(TwitterOracle),
+}
+
+/// Run untimed preload / warm-in prior to stabilization and measurement.
+pub fn prepare_workload(
+    engine: &dyn KvEngine,
+    config: &BenchmarkConfig,
+    plan: &WorkloadPlan,
+) -> Result<PreparedState> {
+    match plan {
+        WorkloadPlan::Ycsb(ycsb_plan) => {
+            if ycsb_plan.kind.requires_tranco_preload() {
+                preload_tranco(engine, config, ycsb_plan)?;
+            }
+            Ok(PreparedState::None)
+        }
+        WorkloadPlan::Twitter(trace_plan) => {
+            let mut oracle = TwitterOracle::new(trace_plan.unique_keys.len());
+            warmup_twitter_trace(engine, config, trace_plan, &mut oracle)?;
+            Ok(PreparedState::Twitter(oracle))
+        }
+    }
+}
+
+/// Execute the timed measurement phase and verification.
 pub fn execute_workload(
     engine: &dyn KvEngine,
     config: &BenchmarkConfig,
     plan: &WorkloadPlan,
+    prepared: &mut PreparedState,
 ) -> Result<ExecutionStats> {
-    let mut collector = MetricsCollector::new()?;
-    let start = Instant::now();
-
-    match plan.kind {
-        crate::config::WorkloadKind::FillSeq => {
-            fill::run_fillseq(engine, config, plan, &mut collector)?;
-            let elapsed_seconds = start.elapsed().as_secs_f64();
-            let verification = fill::verify_fill(engine, config, &collector)?;
+    match (plan, prepared) {
+        (WorkloadPlan::Ycsb(ycsb_plan), _) => {
+            let (collector, elapsed_seconds, verification) = run_ycsb(engine, config, ycsb_plan)?;
             Ok(ExecutionStats {
                 collector,
                 elapsed_seconds,
                 verification,
             })
         }
-        crate::config::WorkloadKind::FillRandom => {
-            fill::run_fillrandom(engine, config, plan, &mut collector)?;
-            let elapsed_seconds = start.elapsed().as_secs_f64();
-            let verification = fill::verify_fill(engine, config, &collector)?;
+        (WorkloadPlan::Twitter(trace_plan), PreparedState::Twitter(oracle)) => {
+            let (collector, elapsed_seconds, verification) =
+                run_twitter_trace(engine, config, trace_plan, oracle)?;
             Ok(ExecutionStats {
                 collector,
                 elapsed_seconds,
                 verification,
             })
         }
-        crate::config::WorkloadKind::Overwrite => {
-            overwrite::run_overwrite(engine, config, plan, &mut collector)?;
-            let elapsed_seconds = start.elapsed().as_secs_f64();
-            let verification = overwrite::verify_overwrite(engine, config, plan, &collector)?;
-            Ok(ExecutionStats {
-                collector,
-                elapsed_seconds,
-                verification,
-            })
-        }
-        crate::config::WorkloadKind::ReadRandom => {
-            let mismatches = read::run_readrandom(engine, config, plan, &mut collector)?;
-            let elapsed_seconds = start.elapsed().as_secs_f64();
-            let verification = read::verify_readrandom(&collector, mismatches);
-            Ok(ExecutionStats {
-                collector,
-                elapsed_seconds,
-                verification,
-            })
-        }
-        crate::config::WorkloadKind::ReadMissing => {
-            read::run_readmissing(engine, config, plan, &mut collector)?;
-            let elapsed_seconds = start.elapsed().as_secs_f64();
-            let verification = read::verify_readmissing(&collector);
-            Ok(ExecutionStats {
-                collector,
-                elapsed_seconds,
-                verification,
-            })
-        }
-        crate::config::WorkloadKind::ScanRandom => {
-            let violations = scan::run_scanrandom(engine, config, plan, &mut collector)?;
-            let elapsed_seconds = start.elapsed().as_secs_f64();
-            let verification = scan::verify_scanrandom(config, &collector, violations);
-            Ok(ExecutionStats {
-                collector,
-                elapsed_seconds,
-                verification,
-            })
-        }
+        _ => bail!("mismatched prepared state for workload {}", plan.kind()),
     }
 }
