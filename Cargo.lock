@@ -832,6 +832,13 @@ name = "mini-lsm-xtask"
 version = "0.2.0"
 
 [[package]]
+name = "mini-skiplist"
+version = "0.2.0"
+dependencies = [
+ "rand",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

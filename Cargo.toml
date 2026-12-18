@@ -1,5 +1,5 @@
 [workspace]
-members = ["mini-lsm", "xtask", "benchmark"]
+members = ["mini-lsm", "mini-skiplist", "xtask", "benchmark"]
 resolver = "3"
 
 [workspace.package]
