@@ -91,6 +91,13 @@ impl<K: Ord, V> SkipList<K, V> {
         }
     }
 
+    fn successor_mut(&mut self, prev: Link, level: usize) -> &mut Link {
+        match prev {
+            Some(i) => &mut self.nodes[i].next[level],
+            None => &mut self.head[level],
+        }
+    }
+
     /// Record the last node strictly below the key on each level.
     /// None means the search stopped at the head on that level.
     fn find_predecessors(&self, key: &K) -> [Link; MAX_HEIGHT] {
@@ -135,13 +142,45 @@ impl<K: Ord, V> SkipList<K, V> {
         self.nodes.push(Node::new(key, value));
         // Splice the new node between each predecessor and its old successor.
         for (level, &pred) in prev.iter().take(self.nodes[index].next.len()).enumerate() {
-            let link = match pred {
-                Some(i) => &mut self.nodes[i].next[level],
-                None => &mut self.head[level],
-            };
-            self.nodes[index].next[level] = link.replace(index);
+            self.nodes[index].next[level] = self.successor_mut(pred, level).replace(index);
         }
         None
+    }
+
+    /// Unlink a key from every level and return its value, if present.
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        let prev = self.find_predecessors(key);
+        let index = self.successor(prev[0], 0)?;
+        if self.nodes[index].key != *key {
+            return None;
+        }
+
+        // swap_remove moves the last physical node into the vacated slot.
+        // Finish all key comparisons before changing any links.
+        let last = self.nodes.len() - 1;
+        let moved_prev = (index != last).then(|| self.find_predecessors(&self.nodes[last].key));
+
+        for (level, &pred) in prev.iter().take(self.nodes[index].next.len()).enumerate() {
+            *self.successor_mut(pred, level) = self.nodes[index].next[level];
+        }
+
+        if let Some(moved_prev) = moved_prev {
+            for (level, &pred) in moved_prev
+                .iter()
+                .take(self.nodes[last].next.len())
+                .enumerate()
+            {
+                // If the removed node preceded the moved node, its predecessor
+                // now owns the link we need to redirect.
+                let pred = if pred == Some(index) {
+                    prev[level]
+                } else {
+                    pred
+                };
+                *self.successor_mut(pred, level) = Some(index);
+            }
+        }
+        Some(self.nodes.swap_remove(index).value)
     }
 
     /// Iterate over the entries within the given bounds.
