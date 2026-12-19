@@ -5,7 +5,7 @@ use crate::{Link, SkipList};
 /// A borrowed cursor. The current entry is the one that next() will return.
 pub struct SkipListIterator<'a, K, V> {
     list: &'a SkipList<K, V>,
-    current: Link,
+    current: Link<K, V>,
 }
 
 impl<'a, K, V> SkipListIterator<'a, K, V> {
@@ -27,19 +27,19 @@ impl<'a, K, V> SkipListIterator<'a, K, V> {
 
     /// Peek at the current key without advancing.
     pub fn key(&self) -> Option<&'a K> {
-        Some(&self.list.nodes[self.current?].key)
+        Some(&self.list.node(self.current?).key)
     }
 
     /// Peek at the current value without advancing.
     pub fn value(&self) -> Option<&'a V> {
-        Some(&self.list.nodes[self.current?].value)
+        Some(&self.list.node(self.current?).value)
     }
 }
 
 impl<K: Ord, V> SkipListIterator<'_, K, V> {
     /// Seek to the first key >= target, or exhaust the iterator if none exists.
     pub fn seek_to_key(&mut self, target: &K) {
-        self.current = self.list.lower_bound_index(target);
+        self.current = self.list.lower_bound(target);
     }
 }
 
@@ -47,8 +47,9 @@ impl<'a, K, V> Iterator for SkipListIterator<'a, K, V> {
     type Item = (&'a K, &'a V);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let node = &self.list.nodes[self.current?];
-        self.current = node.next[0];
+        let ptr = self.current?;
+        let node = self.list.node(ptr);
+        self.current = self.list.links(ptr)[0];
         Some((&node.key, &node.value))
     }
 }

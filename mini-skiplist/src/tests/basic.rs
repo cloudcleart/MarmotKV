@@ -12,17 +12,17 @@ fn empty_head_needs_no_sentinel_key() {
 }
 
 #[test]
-fn singleton_links_every_occupied_level_to_index_zero() {
+fn singleton_links_every_occupied_level_to_one_node() {
     let list = SkipList::singleton(42, "answer");
-    let node = &list.nodes[0];
-    let height = node.next.len();
+    let ptr = list.head[0].unwrap();
+    let height = list.links(ptr).len();
     assert!((1..=MAX_HEIGHT).contains(&height));
     assert_eq!(list.height(), height);
     assert_eq!(list.len(), 1);
     assert!(!list.is_empty());
     assert_eq!(list.first_key_value(), Some((&42, &"answer")));
-    assert!(node.next.iter().all(Option::is_none));
-    assert!(list.head[..height].iter().all(|&link| link == Some(0)));
+    assert!(list.links(ptr).iter().all(Option::is_none));
+    assert!(list.head[..height].iter().all(|&link| link == Some(ptr)));
     assert!(list.head[height..].iter().all(Option::is_none));
 }
 
@@ -70,12 +70,14 @@ fn overwrite_preserves_node_and_links() {
     list.insert(10, String::new());
     list.insert(30, String::new());
     let head = list.head;
-    let links = list.nodes[0].next.clone();
+    let ptr = list.lower_bound(&20).unwrap();
+    let links = list.links(ptr).to_vec();
     assert_eq!(list.insert(20, String::from("new")).as_deref(), Some("old"));
     assert_eq!(list.get(&20).map(String::as_str), Some("new"));
     assert_eq!(list.len(), 3);
     assert_eq!(list.head, head);
-    assert_eq!(list.nodes[0].next, links);
+    assert_eq!(list.lower_bound(&20), Some(ptr));
+    assert_eq!(list.links(ptr), links);
 }
 
 #[test]
@@ -84,25 +86,19 @@ fn predecessors_stop_before_equal_keys_on_every_level() {
     // Level 1: 10 -> 20 -> 40
     // Level 0: 10 -> 20 -> 30 -> 40
     let mut list = SkipList::new();
-    list.head[..3].fill(Some(0));
-    for (key, next) in [
-        (10, vec![Some(1), Some(1), Some(3)]),
-        (20, vec![Some(2), Some(3)]),
-        (30, vec![Some(3)]),
-        (40, vec![None; 3]),
-    ] {
-        list.nodes.push(Node {
-            key,
-            value: (),
-            next: next.into(),
-        });
+    for (key, height) in [(10, 3), (20, 2), (30, 1), (40, 3)] {
+        let prev = list.find_predecessors(&key);
+        list.splice(key, (), height, &prev);
     }
     assert_eq!(list.find_predecessors(&10), [None; MAX_HEIGHT]);
+    let keys = list
+        .find_predecessors(&40)
+        .map(|link| link.map(|p| list.node(p).key));
+    assert_eq!(&keys[..3], &[Some(30), Some(20), Some(10)]);
     assert_eq!(
-        &list.find_predecessors(&40)[..3],
-        &[Some(2), Some(1), Some(0)]
+        &list.find_predecessors(&41)[..3],
+        &[list.lower_bound(&40); 3]
     );
-    assert_eq!(&list.find_predecessors(&41)[..3], &[Some(3); 3]);
 }
 
 #[test]
@@ -123,17 +119,5 @@ fn random_inserts_match_btree_map_and_keep_all_levels_sorted() {
         assert_eq!(list.get(&key), reference.get(&key), "key {key}");
     }
 
-    // Each level must contain exactly the nodes tall enough to reach it.
-    let mut ordered: Vec<_> = (0..list.len()).collect();
-    ordered.sort_unstable_by_key(|&i| list.nodes[i].key);
-    for level in 0..MAX_HEIGHT {
-        let mut link = list.head[level];
-        for &i in &ordered {
-            if list.nodes[i].next.len() > level {
-                assert_eq!(link, Some(i), "level {level}");
-                link = list.nodes[i].next[level];
-            }
-        }
-        assert_eq!(link, None);
-    }
+    super::assert_levels(&list, &reference);
 }

@@ -1,4 +1,4 @@
-use crate::{MAX_HEIGHT, Node, SkipList};
+use crate::SkipList;
 use std::collections::BTreeMap;
 
 #[test]
@@ -19,26 +19,19 @@ fn missing_keys_and_repeated_removal() {
 }
 
 #[test]
-fn moving_the_successor_repairs_links_and_shrinks_height() {
-    // Physical order: 10, 20, 40, 30. Only 20 reaches the highest level.
+fn unlinking_the_tallest_node_preserves_other_addresses() {
     let mut list = SkipList::new();
-    list.head[..3].copy_from_slice(&[Some(0), Some(1), Some(1)]);
-    for (key, next) in [
-        (10, vec![Some(1)]),
-        (20, vec![Some(3), Some(3), None]),
-        (40, vec![None, None]),
-        (30, vec![Some(2), Some(2)]),
-    ] {
-        list.nodes.push(Node {
-            key,
-            value: key,
-            next: next.into(),
-        });
+    for (key, height) in [(10, 1), (20, 3), (40, 2), (30, 2)] {
+        let prev = list.find_predecessors(&key);
+        list.splice(key, key, height, &prev);
     }
+    let next = list.lower_bound(&30);
+    let bytes = list.memory_usage();
     assert_eq!(list.remove(&20), Some(20));
     assert_eq!(list.height(), 2);
-    assert_eq!(&list.head[..3], &[Some(0), Some(1), None]);
-    assert_eq!(list.nodes[0].next[0], Some(1));
+    assert_eq!(list.head[1], next);
+    assert_eq!(list.links(list.head[0].unwrap())[0], next);
+    assert_eq!(list.memory_usage(), bytes);
     assert_eq!(list.get(&30), Some(&30));
     assert_eq!(list.remove(&40), Some(40));
     assert_eq!(list.remove(&10), Some(10));
@@ -65,17 +58,7 @@ fn mixed_updates_match_btree_map_on_every_level() {
         if value % 100 == 99 {
             assert!(list.iter().eq(reference.iter()));
             assert!(list.scan(50..=150).eq(reference.range(50..=150)));
-            let mut links = list.head;
-            for key in reference.keys() {
-                let index = links[0].unwrap();
-                let node = &list.nodes[index];
-                assert_eq!(&node.key, key);
-                for (link, &next) in links.iter_mut().zip(&node.next) {
-                    assert_eq!(*link, Some(index));
-                    *link = next;
-                }
-            }
-            assert_eq!(links, [None; MAX_HEIGHT]);
+            super::assert_levels(&list, &reference);
         }
     }
 }

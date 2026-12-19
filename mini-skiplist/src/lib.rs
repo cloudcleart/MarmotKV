@@ -1,33 +1,18 @@
-//! A skip list backed by a vector of nodes. Links are indices, so growing
-//! the vector never invalidates a link.
-#![forbid(unsafe_code)]
+//! A skip list with arena-backed nodes and variable-length forward links.
+#![deny(unsafe_code)]
 
 use std::ops::RangeBounds;
 
+pub mod arena;
 mod iterator;
+#[allow(unsafe_code)]
+mod node;
+
+use arena::Arena;
 pub use iterator::{RangeIterator, SkipListIterator};
+use node::Link;
 
-/// Levels are numbered from 0 to MAX_HEIGHT - 1.
 const MAX_HEIGHT: usize = 16;
-type Link = Option<usize>;
-
-struct Node<K, V> {
-    key: K,
-    value: V,
-    // A node of height h participates in levels 0..h.
-    next: Box<[Link]>,
-}
-
-impl<K, V> Node<K, V> {
-    fn new(key: K, value: V) -> Self {
-        let height = height_from_bits(rand::random());
-        Self {
-            key,
-            value,
-            next: vec![None; height].into_boxed_slice(),
-        }
-    }
-}
 
 /// Each consecutive low zero bit promotes the node with probability 1/2.
 /// Even when every bit is zero, the node fits in the head's level array.
@@ -38,33 +23,43 @@ fn height_from_bits(bits: u32) -> usize {
 pub struct SkipList<K, V> {
     // The head has no key or value. Each slot points to the first node
     // on that level, or None if the level is empty.
-    head: [Link; MAX_HEIGHT],
-    nodes: Vec<Node<K, V>>,
+    head: [Link<K, V>; MAX_HEIGHT],
+    arena: Arena,
+    len: usize,
 }
 
 impl<K, V> SkipList<K, V> {
     pub fn new() -> Self {
         Self {
             head: [None; MAX_HEIGHT],
-            nodes: Vec::new(),
+            arena: Arena::new(),
+            len: 0,
         }
     }
 
-    /// Build a list containing one randomly sized node at index 0.
+    /// Build a list containing one randomly sized node.
     pub fn singleton(key: K, value: V) -> Self {
-        let node = Node::new(key, value);
         let mut list = Self::new();
-        list.head[..node.next.len()].fill(Some(0));
-        list.nodes.push(node);
+        list.splice(
+            key,
+            value,
+            height_from_bits(rand::random()),
+            &[None; MAX_HEIGHT],
+        );
         list
     }
 
+    /// Reserved arena bytes, including unused space and removed nodes.
+    pub fn memory_usage(&self) -> usize {
+        self.arena.memory_usage()
+    }
+
     pub fn len(&self) -> usize {
-        self.nodes.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.len == 0
     }
 
     /// Number of occupied levels, or zero for an empty list.
@@ -73,7 +68,7 @@ impl<K, V> SkipList<K, V> {
     }
 
     pub fn first_key_value(&self) -> Option<(&K, &V)> {
-        let first = &self.nodes[self.head[0]?];
+        let first = self.node(self.head[0]?);
         Some((&first.key, &first.value))
     }
 
@@ -81,106 +76,98 @@ impl<K, V> SkipList<K, V> {
     pub fn iter(&self) -> SkipListIterator<'_, K, V> {
         SkipListIterator::new(self)
     }
-}
 
-impl<K: Ord, V> SkipList<K, V> {
-    fn successor(&self, prev: Link, level: usize) -> Link {
+    fn successor(&self, prev: Link<K, V>, level: usize) -> Link<K, V> {
         match prev {
-            Some(i) => self.nodes[i].next[level],
+            Some(ptr) => self.links(ptr)[level],
             None => self.head[level],
         }
     }
 
-    fn successor_mut(&mut self, prev: Link, level: usize) -> &mut Link {
+    fn successor_mut(&mut self, prev: Link<K, V>, level: usize) -> &mut Link<K, V> {
         match prev {
-            Some(i) => &mut self.nodes[i].next[level],
+            Some(ptr) => &mut self.links_mut(ptr)[level],
             None => &mut self.head[level],
         }
     }
 
+    fn splice(&mut self, key: K, value: V, height: usize, prev: &[Link<K, V>; MAX_HEIGHT]) {
+        let ptr = self.allocate_node(key, value, height);
+        for (level, &pred) in prev[..height].iter().enumerate() {
+            let next = self.successor_mut(pred, level).replace(ptr);
+            self.links_mut(ptr)[level] = next;
+        }
+        self.len += 1;
+    }
+}
+
+impl<K: Ord, V> SkipList<K, V> {
     /// Record the last node strictly below the key on each level.
     /// None means the search stopped at the head on that level.
-    fn find_predecessors(&self, key: &K) -> [Link; MAX_HEIGHT] {
+    fn find_predecessors(&self, key: &K) -> [Link<K, V>; MAX_HEIGHT] {
         let mut predecessors = [None; MAX_HEIGHT];
         let mut prev = None;
         for level in (0..self.height()).rev() {
             // Every node on this level also occurs on the level below.
-            while let Some(i) = self.successor(prev, level) {
-                if self.nodes[i].key >= *key {
+            while let Some(ptr) = self.successor(prev, level) {
+                if self.node(ptr).key >= *key {
                     break;
                 }
-                prev = Some(i);
+                prev = Some(ptr);
             }
             predecessors[level] = prev;
         }
         predecessors
     }
 
-    /// Index of the first key greater than or equal to the target.
-    fn lower_bound_index(&self, key: &K) -> Link {
+    /// Pointer to the first key greater than or equal to the target.
+    fn lower_bound(&self, key: &K) -> Link<K, V> {
         let prev = self.find_predecessors(key);
         self.successor(prev[0], 0)
     }
 
     /// Return the value for an exact key match.
     pub fn get(&self, key: &K) -> Option<&V> {
-        let node = &self.nodes[self.lower_bound_index(key)?];
+        let node = self.node(self.lower_bound(key)?);
         (node.key == *key).then_some(&node.value)
     }
 
     /// Insert a key or replace its value in place, returning the old value.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         let prev = self.find_predecessors(&key);
-        if let Some(i) = self.successor(prev[0], 0) {
-            let node = &mut self.nodes[i];
-            if node.key == key {
-                return Some(std::mem::replace(&mut node.value, value));
-            }
+        if let Some(ptr) = self
+            .successor(prev[0], 0)
+            .filter(|&p| self.node(p).key == key)
+        {
+            return Some(self.replace_value(ptr, value));
         }
-
-        let index = self.nodes.len();
-        self.nodes.push(Node::new(key, value));
-        // Splice the new node between each predecessor and its old successor.
-        for (level, &pred) in prev.iter().take(self.nodes[index].next.len()).enumerate() {
-            self.nodes[index].next[level] = self.successor_mut(pred, level).replace(index);
-        }
+        self.splice(key, value, height_from_bits(rand::random()), &prev);
         None
     }
 
-    /// Unlink a key from every level and return its value, if present.
+    /// Unlink a key and return its value. The arena retains the raw storage
+    /// until the entire list is dropped.
     pub fn remove(&mut self, key: &K) -> Option<V> {
         let prev = self.find_predecessors(key);
-        let index = self.successor(prev[0], 0)?;
-        if self.nodes[index].key != *key {
+        let ptr = self.successor(prev[0], 0)?;
+        if self.node(ptr).key != *key {
             return None;
         }
-
-        // swap_remove moves the last physical node into the vacated slot.
-        // Finish all key comparisons before changing any links.
-        let last = self.nodes.len() - 1;
-        let moved_prev = (index != last).then(|| self.find_predecessors(&self.nodes[last].key));
-
-        for (level, &pred) in prev.iter().take(self.nodes[index].next.len()).enumerate() {
-            *self.successor_mut(pred, level) = self.nodes[index].next[level];
+        let height = self.links(ptr).len();
+        // Even a broken or stateful Ord must never leave dangling upper links.
+        for (level, &pred) in prev[..height].iter().enumerate() {
+            assert_eq!(
+                self.successor(pred, level),
+                Some(ptr),
+                "inconsistent key order"
+            );
         }
-
-        if let Some(moved_prev) = moved_prev {
-            for (level, &pred) in moved_prev
-                .iter()
-                .take(self.nodes[last].next.len())
-                .enumerate()
-            {
-                // If the removed node preceded the moved node, its predecessor
-                // now owns the link we need to redirect.
-                let pred = if pred == Some(index) {
-                    prev[level]
-                } else {
-                    pred
-                };
-                *self.successor_mut(pred, level) = Some(index);
-            }
+        for (level, &pred) in prev[..height].iter().enumerate() {
+            *self.successor_mut(pred, level) = self.links(ptr)[level];
         }
-        Some(self.nodes.swap_remove(index).value)
+        self.len -= 1;
+        let (_, value) = self.take_unlinked(ptr);
+        Some(value)
     }
 
     /// Iterate over the entries within the given bounds.
