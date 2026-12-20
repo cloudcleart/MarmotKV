@@ -46,8 +46,11 @@ fn mixed_updates_match_btree_map_on_every_level() {
     let mut rng = StdRng::seed_from_u64(42);
     let mut list = SkipList::new();
     let mut reference = BTreeMap::new();
-    for value in 0..10_000 {
+    let count = if cfg!(miri) { 100 } else { 10_000 };
+    for value in 0..count {
         let key = rng.random::<u8>();
+        // Keep overwrites and removals frequent even on the short Miri run.
+        let key = if cfg!(miri) { 48 + key % 16 } else { key };
         if rng.random::<bool>() {
             assert_eq!(list.insert(key, value), reference.insert(key, value));
         } else {
@@ -61,4 +64,53 @@ fn mixed_updates_match_btree_map_on_every_level() {
             super::assert_levels(&list, &reference);
         }
     }
+}
+
+#[test]
+fn inconsistent_order_cannot_partially_unlink_a_node() {
+    use std::{
+        cell::Cell,
+        cmp::Ordering,
+        panic::{AssertUnwindSafe, catch_unwind},
+    };
+
+    // The first comparison stops before 1 on level one. On level zero
+    // the same comparison advances to 2. Both nodes have height two.
+    #[derive(Debug)]
+    struct Key(i32, Cell<bool>);
+    impl PartialEq for Key {
+        fn eq(&self, other: &Self) -> bool {
+            self.0 == other.0
+        }
+    }
+    impl Eq for Key {}
+    impl PartialOrd for Key {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Key {
+        fn cmp(&self, other: &Self) -> Ordering {
+            if other.1.replace(false) {
+                Ordering::Greater
+            } else {
+                self.0.cmp(&other.0)
+            }
+        }
+    }
+
+    let mut list = SkipList::new();
+    for n in [1, 2] {
+        let key = Key(n, Cell::new(false));
+        let prev = list.find_predecessors(&key);
+        list.splice(key, n, 2, &prev);
+    }
+    let target = Key(2, Cell::new(true));
+    let result = catch_unwind(AssertUnwindSafe(|| list.remove(&target)));
+    assert!(result.is_err());
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().map(|(_, &v)| v).eq([1, 2]));
+    assert_eq!(list.remove(&target), Some(2));
+    assert_eq!(list.remove(&Key(1, Cell::new(false))), Some(1));
+    assert!(list.is_empty());
 }

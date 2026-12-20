@@ -3,6 +3,12 @@ use std::ops::{Bound::*, RangeBounds};
 use crate::{Link, SkipList};
 
 /// A borrowed cursor. The current entry is the one that next() will return.
+///
+/// Moving a borrowed cursor to another thread requires shared access to its entries.
+/// ```compile_fail,E0277
+/// fn require_send<T: Send>() {}
+/// require_send::<mini_skiplist::SkipListIterator<'static, u32, std::cell::Cell<u32>>>();
+/// ```
 pub struct SkipListIterator<'a, K, V> {
     list: &'a SkipList<K, V>,
     current: Link<K, V>,

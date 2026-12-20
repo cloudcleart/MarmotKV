@@ -109,13 +109,15 @@ fn random_inserts_match_btree_map_and_keep_all_levels_sorted() {
     let mut rng = StdRng::seed_from_u64(42);
     let mut list = SkipList::new();
     let mut reference = BTreeMap::new();
-    for value in 0..50_000 {
-        let key = rng.random::<u16>();
+    let count = if cfg!(miri) { 64 } else { 50_000 };
+    let last = if cfg!(miri) { 63 } else { u16::MAX };
+    for value in 0..count {
+        let key = rng.random::<u16>() & last;
         assert_eq!(list.insert(key, value), reference.insert(key, value));
     }
     assert_eq!(list.len(), reference.len());
     assert_eq!(list.first_key_value(), reference.first_key_value());
-    for key in 0..=u16::MAX {
+    for key in 0..=last {
         assert_eq!(list.get(&key), reference.get(&key), "key {key}");
     }
 

@@ -1,5 +1,6 @@
 //! A skip list with arena-backed nodes and variable-length forward links.
-#![deny(unsafe_code)]
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use std::ops::RangeBounds;
 
@@ -20,6 +21,12 @@ fn height_from_bits(bits: u32) -> usize {
     (1 + bits.trailing_zeros() as usize).min(MAX_HEIGHT)
 }
 
+/// An ordered map with arena-backed nodes.
+///
+/// ```compile_fail,E0277
+/// fn require_send<T: Send>() {}
+/// require_send::<mini_skiplist::SkipList<u32, std::rc::Rc<u32>>>();
+/// ```
 pub struct SkipList<K, V> {
     // The head has no key or value. Each slot points to the first node
     // on that level, or None if the level is empty.
@@ -73,6 +80,14 @@ impl<K, V> SkipList<K, V> {
     }
 
     /// Iterate in ascending key order, starting at the smallest key.
+    ///
+    /// The list stays borrowed while the iterator is in use.
+    /// ```compile_fail,E0502
+    /// let mut list = mini_skiplist::SkipList::singleton(1, 2);
+    /// let mut iter = list.iter();
+    /// list.remove(&1);
+    /// iter.next();
+    /// ```
     pub fn iter(&self) -> SkipListIterator<'_, K, V> {
         SkipListIterator::new(self)
     }
@@ -86,16 +101,16 @@ impl<K, V> SkipList<K, V> {
 
     fn successor_mut(&mut self, prev: Link<K, V>, level: usize) -> &mut Link<K, V> {
         match prev {
-            Some(ptr) => &mut self.links_mut(ptr)[level],
+            Some(ptr) => self.link_mut(ptr, level),
             None => &mut self.head[level],
         }
     }
 
     fn splice(&mut self, key: K, value: V, height: usize, prev: &[Link<K, V>; MAX_HEIGHT]) {
-        let ptr = self.allocate_node(key, value, height);
+        // Initialize all outgoing links before publishing the first incoming one.
+        let ptr = self.allocate_node(key, value, height, prev);
         for (level, &pred) in prev[..height].iter().enumerate() {
-            let next = self.successor_mut(pred, level).replace(ptr);
-            self.links_mut(ptr)[level] = next;
+            *self.successor_mut(pred, level) = Some(ptr);
         }
         self.len += 1;
     }

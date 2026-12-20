@@ -52,14 +52,16 @@ fn ordered_iteration_and_seek_suffixes_match_btree_map() {
     use std::collections::BTreeMap;
     let mut list = SkipList::new();
     let mut reference = BTreeMap::new();
-    for value in 0..500 {
+    let count = if cfg!(miri) { 12 } else { 500 };
+    for value in 0..count {
         let key = 2 * ((value * 37) % 127);
         list.insert(key, value);
         reference.insert(key, value);
     }
     assert!(list.iter().eq(reference.iter()));
     let mut iter = list.iter();
-    for target in -1..=254 {
+    let step = if cfg!(miri) { 16 } else { 1 };
+    for target in (-1..=254).step_by(step) {
         iter.seek_to_key(&target);
         assert!(
             iter.by_ref().eq(reference.range(target..)),

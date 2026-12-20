@@ -1,0 +1,34 @@
+name: SkipList Miri
+
+on:
+  pull_request:
+    paths:
+      - 'mini-skiplist/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/skiplist-miri.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'mini-skiplist/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/skiplist-miri.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  miri:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Miri
+        run: rustup toolchain install nightly-2025-02-28 --profile minimal --component miri --component rust-src
+      - name: Check node and arena access
+        env:
+          # Use portable ChaCha20 code under the interpreter.
+          RUSTFLAGS: '--cfg chacha20_backend="soft"'
+          MIRIFLAGS: '-Zmiri-strict-provenance'
+        run: cargo +nightly-2025-02-28 miri test --locked -p mini-skiplist --lib --test arena
