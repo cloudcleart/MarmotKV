@@ -1,6 +1,6 @@
 # Arena 节点布局实测
 
-2026-12-19，使用与[原始基线](../README.md)相同的机器、rustc 1.89.0、优化构建和测试程序。每组预热一次，再取 5 轮中位数。原始样本见 [timing.csv](timing.csv) 和 [memory.csv](memory.csv)。
+2026-12-19，使用与[原始基线](../README.md)相同的机器、rustc 1.89.0、优化构建和测试程序。每组预热一次，再取 5 轮中位数。
 
 ## 100 万条随机写入的对照
 
@@ -35,4 +35,4 @@
 | 100,000 | 3.855 | 40.43 | 990 |
 | 1,000,000 | 38.691 | 40.57 | 9,822 |
 
-在仓库根目录运行 `python3 mini-skiplist/baseline/summarize.py mini-skiplist/baseline/arena` 可从 CSV 重新计算上表。复测命令见原始基线说明。
+复测命令见[原始基线说明](../README.md)。
