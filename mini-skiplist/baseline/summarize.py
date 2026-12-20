@@ -21,16 +21,33 @@ def med(rows, field):
 timing = read("timing.csv")
 memory = read("memory.csv")
 sizes = (10_000, 100_000, 1_000_000)
-print("| 条目数 | 插入顺序 | 写入 万条/s | 随机命中 ns/次 | 全表遍历 ms | 整表销毁 ms |")
-print("|---:|:---|---:|---:|---:|---:|")
-for n in sizes:
-    for order, label in [("sorted", "顺序"), ("random", "随机")]:
-        rows = [r for r in timing if int(r["n"]) == n and r["order"] == order]
-        rate = n * 1e5 / med(rows, "insert_ns")
-        get = med(rows, "get_ns") / n
-        scan = med(rows, "iter_ns") / 1e6
-        drop = med(rows, "drop_ns") / 1e6
-        print(f"| {n:,} | {label} | {rate:.1f} | {get:.1f} | {scan:.3f} | {drop:.3f} |")
+has_p99 = bool(timing) and "insert_p99_ns" in timing[0]
+if has_p99:
+    print("| 条目数 | 插入顺序 | 写入 均/P99 (ns) | 随机命中 均/P99 (ns) | 全表遍历 ms | 整表销毁 ms |")
+    print("|---:|:---|---:|---:|---:|---:|")
+    for n in sizes:
+        for order, label in [("sorted", "顺序"), ("random", "随机")]:
+            rows = [r for r in timing if int(r["n"]) == n and r["order"] == order]
+            ins_avg = med(rows, "insert_ns") / n
+            ins_p99 = med(rows, "insert_p99_ns")
+            get_avg = med(rows, "get_ns") / n
+            get_p99 = med(rows, "get_p99_ns")
+            scan = med(rows, "iter_ns") / 1e6
+            drop = med(rows, "drop_ns") / 1e6
+            print(
+                f"| {n:,} | {label} | {ins_avg:.1f} / {ins_p99:.0f} | {get_avg:.1f} / {get_p99:.0f} | {scan:.3f} | {drop:.3f} |"
+            )
+else:
+    print("| 条目数 | 插入顺序 | 写入平均 ns/次 | 随机命中平均 ns/次 | 全表遍历 ms | 整表销毁 ms |")
+    print("|---:|:---|---:|---:|---:|---:|")
+    for n in sizes:
+        for order, label in [("sorted", "顺序"), ("random", "随机")]:
+            rows = [r for r in timing if int(r["n"]) == n and r["order"] == order]
+            ins_avg = med(rows, "insert_ns") / n
+            get_avg = med(rows, "get_ns") / n
+            scan = med(rows, "iter_ns") / 1e6
+            drop = med(rows, "drop_ns") / 1e6
+            print(f"| {n:,} | {label} | {ins_avg:.1f} | {get_avg:.1f} | {scan:.3f} | {drop:.3f} |")
 
 print("\n| 条目数 | 存活堆内存 MiB | 字节/条 | 分配及重分配次数 |")
 print("|---:|---:|---:|---:|")

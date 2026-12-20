@@ -1,0 +1,261 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660">
+  <defs>
+    <style>
+      .sans { font-family: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 600; fill: #1F1E1C; }
+      .figtag { font-size: 11px; font-weight: 600; fill: #787268; letter-spacing: 0.8px; }
+      .sec-title { font-size: 13.5px; font-weight: 600; fill: #1F1E1C; }
+      .card-title { font-size: 13px; font-weight: 600; fill: #1F1E1C; }
+      .body { font-size: 11.5px; fill: #57524A; }
+      .muted { font-size: 10.5px; fill: #787268; }
+      .code { font-size: 11px; fill: #1F1E1C; }
+      .code-muted { font-size: 10.5px; fill: #5E5950; }
+      .bar-label { font-size: 11px; fill: #B8B2A6; }
+      .bar-val { font-size: 12.5px; font-weight: 600; fill: #FAF9F5; }
+    </style>
+
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#7B97AE"/>
+    </marker>
+    <marker id="arrow-terra" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#C96848"/>
+    </marker>
+    <marker id="arrow-stone" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8C867C"/>
+    </marker>
+  </defs>
+
+  <!-- Museum-Matte Outer Frame -->
+  <rect x="0" y="0" width="1200" height="660" rx="14" fill="#E5E4DC"/>
+  <!-- Warm Paper Inner Canvas -->
+  <rect x="12" y="12" width="1176" height="636" rx="12" fill="#FAFAF7" stroke="#D7D4CA" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="44" y="44" class="mono figtag">FIGURE 01 · SINGLE-THREADED ARENA SKIPLIST (SkipList&lt;K, V&gt;)</text>
+  <text x="44" y="74" class="sans title">单线程 Arena 跳表架构：变长节点内联布局与 Bump 块分配</text>
+
+  <!-- Right Header Pill -->
+  <rect x="912" y="38" width="244" height="30" rx="15" fill="#EBEAE3"/>
+  <circle cx="929" cy="53" r="4" fill="#7B97AE"/>
+  <text x="941" y="57" class="mono code-muted">独占写权 · Miri Strict Provenance</text>
+
+  <!-- =================================================================== -->
+  <!-- LEFT PANEL: API & Borrow Boundary -->
+  <!-- =================================================================== -->
+  <rect x="44" y="102" width="236" height="448" rx="10" fill="#F2EFE7" stroke="#D5D0C4" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="62" y="128" class="sans sec-title">访问接口与所有权边界</text>
+  <text x="62" y="145" class="mono muted">src/lib.rs · src/iterator.rs</text>
+
+  <!-- Read API Card -->
+  <rect x="60" y="162" width="204" height="114" rx="8" fill="#FFFFFF" stroke="#DDD9CE" stroke-width="1"/>
+  <circle cx="76" cy="182" r="4.5" fill="#7B97AE"/>
+  <text x="88" y="186" class="sans card-title">只读访问（&amp;self）</text>
+  <rect x="74" y="198" width="176" height="24" rx="5" fill="#E8EEF3"/>
+  <text x="84" y="214" class="mono code">get · iter · scan</text>
+  <text x="74" y="242" class="sans body">返回借用引用与游标</text>
+  <text x="74" y="260" class="sans muted">编译期禁止遍历期间发生写入</text>
+
+  <!-- Write API Card -->
+  <rect x="60" y="290" width="204" height="122" rx="8" fill="#FFFFFF" stroke="#DFC5BA" stroke-width="1"/>
+  <circle cx="76" cy="310" r="4.5" fill="#CF785A"/>
+  <text x="88" y="314" class="sans card-title">独占写入（&amp;mut self）</text>
+  <rect x="74" y="326" width="176" height="24" rx="5" fill="#F6E6DF"/>
+  <text x="84" y="342" class="mono code">insert(K,V) · remove(&amp;K)</text>
+  <text x="74" y="370" class="sans body">命中键原地 replace_value</text>
+  <text x="74" y="388" class="sans body">删除摘除各层并 move 出值</text>
+  <text x="74" y="403" class="sans muted">无锁、无原子指令、无引用计数</text>
+
+  <!-- Lifecycle Note Pill -->
+  <rect x="60" y="426" width="204" height="108" rx="8" fill="#FAFAF7" stroke="#DBD6CA" stroke-width="1"/>
+  <text x="74" y="448" class="sans card-title">整表生命周期语义</text>
+  <text x="74" y="468" class="sans body">• 已删节点的原始字节留存</text>
+  <text x="74" y="486" class="sans body">• 块地址在表存活期永不移动</text>
+  <text x="74" y="504" class="sans body">• 整表 Drop 时按需沿 L0 析构</text>
+  <text x="74" y="522" class="sans muted">  !needs_drop 直接 O(blocks) 释放</text>
+
+  <!-- =================================================================== -->
+  <!-- UPPER-RIGHT PANEL: Multi-Level Index Spine -->
+  <!-- =================================================================== -->
+  <rect x="312" y="102" width="844" height="222" rx="10" fill="#FFFFFF" stroke="#DDD9CE" stroke-width="1"/>
+  <text x="334" y="128" class="sans sec-title">多层有序索引层（head[0..16] 与单字宽指针链）</text>
+  <text x="900" y="128" class="mono muted">MAX_HEIGHT = 16 · 几何分布 p = 1/2</text>
+
+  <!-- Head Tower -->
+  <rect x="334" y="146" width="108" height="142" rx="8" fill="#E8EEF3" stroke="#7B97AE" stroke-width="1.2"/>
+  <text x="388" y="166" text-anchor="middle" class="sans card-title">Head 哨兵</text>
+  <text x="388" y="180" text-anchor="middle" class="mono muted">head[0..16]</text>
+  <!-- Head level slots -->
+  <rect x="348" y="190" width="80" height="18" rx="4" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="388" y="203" text-anchor="middle" class="mono code-muted">L3</text>
+  <rect x="348" y="213" width="80" height="18" rx="4" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="388" y="226" text-anchor="middle" class="mono code-muted">L2</text>
+  <rect x="348" y="236" width="80" height="18" rx="4" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="388" y="249" text-anchor="middle" class="mono code-muted">L1</text>
+  <rect x="348" y="259" width="80" height="18" rx="4" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="388" y="272" text-anchor="middle" class="mono code-muted">L0</text>
+
+  <!-- Node K=10 (height 3: L0, L1, L2) -->
+  <rect x="504" y="210" width="96" height="78" rx="6" fill="#FAFAF7" stroke="#B5B0A4" stroke-width="1.1"/>
+  <rect x="512" y="213" width="80" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="552" y="226" text-anchor="middle" class="mono code-muted">L2</text>
+  <rect x="512" y="236" width="80" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="552" y="249" text-anchor="middle" class="mono code-muted">L1</text>
+  <rect x="512" y="259" width="80" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="552" y="272" text-anchor="middle" class="mono code">K=10 · V</text>
+
+  <!-- Node K=20 (height 1: L0) -->
+  <rect x="652" y="255" width="96" height="33" rx="6" fill="#FAFAF7" stroke="#B5B0A4" stroke-width="1.1"/>
+  <rect x="660" y="259" width="80" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="700" y="272" text-anchor="middle" class="mono code">K=20 · V</text>
+
+  <!-- Node K=30 (height 4: L0..L3, spotlighted target) -->
+  <rect x="800" y="186" width="96" height="102" rx="6" fill="#F6E6DF" stroke="#CF785A" stroke-width="1.3"/>
+  <rect x="808" y="190" width="80" height="18" rx="3" fill="#FFFFFF" stroke="#E0B6A6"/>
+  <text x="848" y="203" text-anchor="middle" class="mono code-muted">L3</text>
+  <rect x="808" y="213" width="80" height="18" rx="3" fill="#FFFFFF" stroke="#E0B6A6"/>
+  <text x="848" y="226" text-anchor="middle" class="mono code-muted">L2</text>
+  <rect x="808" y="236" width="80" height="18" rx="3" fill="#FFFFFF" stroke="#E0B6A6"/>
+  <text x="848" y="249" text-anchor="middle" class="mono code-muted">L1</text>
+  <rect x="808" y="259" width="80" height="18" rx="3" fill="#FFFFFF" stroke="#E0B6A6"/>
+  <text x="848" y="272" text-anchor="middle" class="mono code">K=30 · V</text>
+
+  <!-- Node K=40 (height 2: L0..L1) -->
+  <rect x="948" y="232" width="96" height="56" rx="6" fill="#FAFAF7" stroke="#B5B0A4" stroke-width="1.1"/>
+  <rect x="956" y="236" width="80" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="996" y="249" text-anchor="middle" class="mono code-muted">L1</text>
+  <rect x="956" y="259" width="80" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="996" y="272" text-anchor="middle" class="mono code">K=40 · V</text>
+
+  <!-- NULL terminal -->
+  <rect x="1084" y="210" width="50" height="78" rx="6" fill="#F2EFE7" stroke="#D5D0C4" stroke-dasharray="3 2"/>
+  <text x="1109" y="253" text-anchor="middle" class="mono muted">None</text>
+
+  <!-- Forward Links (Slate Blue) -->
+  <!-- L3: Head -> K=30 -> None -->
+  <line x1="428" y1="199" x2="800" y2="199" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+  <path d="M 888 199 L 1109 199 L 1109 208" fill="none" stroke="#7B97AE" stroke-width="1.2" marker-end="url(#arrow-slate)"/>
+  <!-- L2: Head -> K=10 -> K=30 -> None -->
+  <line x1="428" y1="222" x2="504" y2="222" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+  <line x1="592" y1="222" x2="800" y2="222" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+  <line x1="888" y1="222" x2="1082" y2="222" stroke="#7B97AE" stroke-width="1.2" marker-end="url(#arrow-slate)"/>
+  <!-- L1: Head -> K=10 -> K=30 -> K=40 -> None -->
+  <line x1="428" y1="245" x2="504" y2="245" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+  <line x1="592" y1="245" x2="800" y2="245" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+  <line x1="888" y1="245" x2="948" y2="245" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+  <line x1="1036" y1="245" x2="1082" y2="245" stroke="#7B97AE" stroke-width="1.2" marker-end="url(#arrow-slate)"/>
+  <!-- L0: Head -> K=10 -> K=20 -> K=30 -> K=40 -> None -->
+  <line x1="428" y1="268" x2="504" y2="268" stroke="#7B97AE" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="592" y1="268" x2="652" y2="268" stroke="#7B97AE" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="740" y1="268" x2="800" y2="268" stroke="#7B97AE" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="888" y1="268" x2="948" y2="268" stroke="#7B97AE" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="1036" y1="268" x2="1082" y2="268" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+
+  <!-- Search Descent Highlight (Terracotta dashed path) -->
+  <path d="M 446 186 L 552 186 L 552 206" fill="none" stroke="#C96848" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-terra)"/>
+  <rect x="478" y="150" width="276" height="24" rx="12" fill="#F6E6DF" stroke="#E0B6A6"/>
+  <text x="616" y="166" text-anchor="middle" class="sans body" fill="#9A452A">find_predecessors：自顶向下收集 prev[0..h]</text>
+
+  <!-- Index Footer Note -->
+  <text x="334" y="311" class="sans muted">L0 唯一持有全部存活节点；高层为严格子序列 · 链接类型 Option&lt;NonNull&lt;Node&gt;&gt; 仅占 8 字节（零成本空指针优化）</text>
+
+  <!-- =================================================================== -->
+  <!-- LOWER-RIGHT PANEL: Inline Node Layout + Bump Byte Arena -->
+  <!-- =================================================================== -->
+  <rect x="312" y="344" width="844" height="206" rx="10" fill="#F2EFE7" stroke="#D5D0C4" stroke-width="1"/>
+  <text x="334" y="370" class="sans sec-title">内存存储层：节点变长尾数组内联布局 + 字节级 Bump Arena</text>
+  <text x="954" y="370" class="mono muted">src/node.rs · src/arena.rs</text>
+
+  <!-- Sub-card A: Inline Node Layout (Terracotta Focus) -->
+  <rect x="330" y="384" width="404" height="150" rx="8" fill="#FFFFFF" stroke="#CF785A" stroke-width="1.2"/>
+  <text x="348" y="406" class="sans card-title">单次连续分配的变长节点（Node + Links）</text>
+
+  <!-- Contiguous Byte Layout Bar -->
+  <rect x="348" y="420" width="66" height="36" rx="4" fill="#EBEAE3" stroke="#BEB9AC"/>
+  <text x="381" y="442" text-anchor="middle" class="mono code">key: K</text>
+
+  <rect x="414" y="420" width="72" height="36" rx="4" fill="#EBEAE3" stroke="#BEB9AC"/>
+  <text x="450" y="442" text-anchor="middle" class="mono code">value: V</text>
+
+  <rect x="486" y="420" width="62" height="36" rx="4" fill="#EBEAE3" stroke="#BEB9AC"/>
+  <text x="517" y="442" text-anchor="middle" class="mono code">height</text>
+
+  <!-- Inline trailing links in terracotta -->
+  <rect x="548" y="420" width="56" height="36" rx="4" fill="#F6E6DF" stroke="#CF785A"/>
+  <text x="576" y="442" text-anchor="middle" class="mono code">link[0]</text>
+
+  <rect x="604" y="420" width="56" height="36" rx="4" fill="#F6E6DF" stroke="#CF785A"/>
+  <text x="632" y="442" text-anchor="middle" class="mono code">link[1]</text>
+
+  <rect x="660" y="420" width="56" height="36" rx="4" fill="#F6E6DF" stroke="#CF785A" stroke-dasharray="3 2"/>
+  <text x="688" y="442" text-anchor="middle" class="mono code-muted">..[h-1]</text>
+
+  <!-- Provenance derivation arc -->
+  <path d="M 358 458 L 358 475 L 574 475 L 574 460" fill="none" stroke="#C96848" stroke-width="1.2" marker-end="url(#arrow-terra)"/>
+  <text x="532" y="492" text-anchor="middle" class="sans muted">从原始 NonNull 分配基址派生尾数组（不经 &amp;Node 借用）</text>
+
+  <text x="348" y="518" class="sans body">消除每节点 Box&lt;[Link]&gt; 堆分配，节点头与后继指针命中同一缓存行</text>
+
+  <!-- Sub-card B: Bump Byte Arena -->
+  <rect x="756" y="384" width="382" height="150" rx="8" fill="#FFFFFF" stroke="#DDD9CE" stroke-width="1"/>
+  <text x="774" y="406" class="sans card-title">分块 Bump 字节分配器（Arena）</text>
+
+  <!-- Current Block -->
+  <text x="774" y="428" class="mono code-muted">current: Vec&lt;u8&gt; (4 KiB)</text>
+  <rect x="774" y="436" width="346" height="24" rx="4" fill="#FAFAF7" stroke="#C7C2B6"/>
+  <rect x="775" y="437" width="68" height="22" rx="3" fill="#E8EEF3"/>
+  <rect x="845" y="437" width="54" height="22" rx="3" fill="#E8EEF3"/>
+  <rect x="901" y="437" width="76" height="22" rx="3" fill="#F6E6DF" stroke="#CF785A"/>
+  <text x="939" y="452" text-anchor="middle" class="mono muted">新节点</text>
+  <!-- Offset pointer -->
+  <line x1="978" y1="431" x2="978" y2="466" stroke="#C96848" stroke-width="1.6"/>
+  <text x="1046" y="452" text-anchor="middle" class="mono muted">offset → 剩余容量</text>
+
+  <!-- Retired Blocks -->
+  <text x="774" y="484" class="mono code-muted">retired: Vec&lt;Vec&lt;u8&gt;&gt;（已满块 / 超大专属块）</text>
+  <rect x="774" y="492" width="104" height="18" rx="3" fill="#EBEAE3" stroke="#CCC7BB"/>
+  <text x="826" y="505" text-anchor="middle" class="mono muted">Block #0 (4K)</text>
+  <rect x="886" y="492" width="104" height="18" rx="3" fill="#EBEAE3" stroke="#CCC7BB"/>
+  <text x="938" y="505" text-anchor="middle" class="mono muted">Block #1 (4K)</text>
+  <rect x="998" y="492" width="122" height="18" rx="3" fill="#EBEAE3" stroke="#CCC7BB" stroke-dasharray="3 2"/>
+  <text x="1059" y="505" text-anchor="middle" class="mono muted">Oversized ...</text>
+
+  <text x="774" y="526" class="sans muted">只用 spare capacity，不扩容搬移，所有已分配地址永久稳定</text>
+
+  <!-- =================================================================== -->
+  <!-- CONNECTING FLOW ARROWS (Clean, Zero Crossings) -->
+  <!-- =================================================================== -->
+  <!-- Read API -> Index -->
+  <line x1="264" y1="210" x2="310" y2="210" stroke="#7B97AE" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <!-- Write API -> Index -->
+  <path d="M 264 316 L 288 316 L 288 268 L 310 268" fill="none" stroke="#C96848" stroke-width="1.6" marker-end="url(#arrow-terra)"/>
+  <!-- Index -> Storage Layer (allocate_node, clean gap without crossing title) -->
+  <line x1="734" y1="324" x2="734" y2="342" stroke="#C96848" stroke-width="1.5" marker-end="url(#arrow-terra)"/>
+  <rect x="742" y="325" width="102" height="17" rx="4" fill="#FAFAF7"/>
+  <text x="748" y="337" class="mono muted">allocate_node</text>
+  <!-- Arena -> Inline Node (alloc layout) -->
+  <line x1="756" y1="448" x2="736" y2="448" stroke="#C96848" stroke-width="1.5" marker-end="url(#arrow-terra)"/>
+
+  <!-- =================================================================== -->
+  <!-- BOTTOM QUANTITATIVE OUTCOME BAR (Grounded Charcoal) -->
+  <!-- =================================================================== -->
+  <rect x="44" y="568" width="1112" height="58" rx="8" fill="#262522"/>
+  <text x="68" y="591" class="mono bar-label">100 万随机 u64 键值实测</text>
+  <text x="68" y="611" class="sans bar-val">Apple M1 · rustc 1.89.0</text>
+
+  <line x1="262" y1="582" x2="262" y2="614" stroke="#45423C" stroke-width="1"/>
+  <text x="284" y="591" class="sans bar-label">随机写入 平均 / P99</text>
+  <text x="284" y="611" class="mono bar-val">533.2 ns / 1,708 ns</text>
+
+  <line x1="478" y1="582" x2="478" y2="614" stroke="#45423C" stroke-width="1"/>
+  <text x="500" y="591" class="sans bar-label">随机点查 平均 / P99</text>
+  <text x="500" y="611" class="mono bar-val">849.5 ns / 2,083 ns</text>
+
+  <line x1="696" y1="582" x2="696" y2="614" stroke="#45423C" stroke-width="1"/>
+  <text x="718" y="591" class="sans bar-label">整表遍历 / 销毁</text>
+  <text x="718" y="611" class="mono bar-val">69.3 ms / 0.21 ms</text>
+
+  <line x1="908" y1="582" x2="908" y2="614" stroke="#45423C" stroke-width="1"/>
+  <text x="930" y="591" class="sans bar-label">堆内存 / 分配次数</text>
+  <text x="930" y="611" class="mono bar-val">40.6 B/条 · 9,822 次</text>
+</svg>

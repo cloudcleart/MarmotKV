@@ -279,3 +279,10 @@ fn eight_writers_share_keys_under_swmr() {
     check_overlapping_writers(|k, v| map.insert(k, v).copied(), |k| map.get(&k).copied());
     assert!(map.iter().map(|(&k, _)| k).eq(0..map.len()));
 }
+
+#[test]
+fn eight_writers_share_keys_without_locks() {
+    let map = mini_skiplist::LockFreeSkipList::new();
+    check_overlapping_writers(|k, v| map.insert(k, v).copied(), |k| map.get(&k).copied());
+    assert!(map.iter().map(|(&k, _)| k).eq(0..map.len()));
+}

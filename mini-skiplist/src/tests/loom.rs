@@ -88,3 +88,78 @@ fn racing_first_inserts_have_one_winner_and_one_overwrite() {
         assert_eq!(list.iter().count(), 1);
     });
 }
+
+#[test]
+fn lock_free_insert_survives_predecessor_unlink() {
+    loom::model(|| {
+        let map = Arc::new(crate::LockFreeSkipList::new());
+        map.insert(1, payload(1));
+        map.insert(3, payload(3));
+        let writer = map.clone();
+        let insert = thread::spawn(move || {
+            assert!(writer.insert(2, payload(2)).is_none());
+        });
+        assert_eq!(map.remove(&1).unwrap().load(Relaxed), 1);
+        insert.join().unwrap();
+        map.assert_levels();
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get(&2).unwrap().load(Relaxed), 2);
+        assert!(map.iter().map(|(&k, _)| k).eq([2, 3]));
+    });
+}
+
+#[test]
+fn lock_free_delete_and_replace_have_a_serial_order() {
+    loom::model(|| {
+        let map = Arc::new(crate::LockFreeSkipList::new());
+        map.insert(1, 10);
+        let writer = map.clone();
+        let update = thread::spawn(move || writer.insert(1, 20).copied());
+        let deleted = map.remove(&1).copied();
+        let old = update.join().unwrap();
+        map.assert_levels();
+        let current = map.get(&1).copied();
+        assert!(matches!(
+            (old, deleted, current),
+            (Some(10), Some(20), None) | (None, Some(10), Some(20))
+        ));
+        assert_eq!(map.len(), usize::from(current.is_some()));
+    });
+}
+
+#[test]
+fn lock_free_first_publication_can_race_with_reinsertion() {
+    loom::model(|| {
+        let map = Arc::new(crate::LockFreeSkipList::new());
+        let writer = map.clone();
+        let insert = thread::spawn(move || writer.insert(1, 10).copied());
+        let removed = map.remove(&1).copied();
+        let replaced = map.insert(1, 20).copied();
+        let old = insert.join().unwrap();
+        map.assert_levels();
+        assert!(matches!(
+            (removed, replaced, old, map.get(&1).copied()),
+            (Some(10), None, None, Some(20))
+                | (None, Some(10), None, Some(20))
+                | (None, None, Some(20), Some(10))
+        ));
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.iter().count(), 1);
+    });
+}
+
+#[test]
+fn lock_free_competing_inserts_refresh_stale_upper_gaps() {
+    loom::model(|| {
+        let map = Arc::new(crate::LockFreeSkipList::new());
+        let writer = map.clone();
+        let insert = thread::spawn(move || {
+            assert_eq!(writer.insert(1, 10), None);
+        });
+        assert_eq!(map.insert(2, 20), None);
+        insert.join().unwrap();
+        map.assert_levels();
+        assert_eq!(map.get(&1), Some(&10));
+        assert_eq!(map.get(&2), Some(&20));
+    });
+}

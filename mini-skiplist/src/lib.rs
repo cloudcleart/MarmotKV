@@ -8,10 +8,13 @@ pub mod arena;
 pub mod concurrent;
 mod iterator;
 #[allow(unsafe_code)]
+mod lock_free;
+#[allow(unsafe_code)]
 mod node;
 
 use arena::Arena;
 pub use iterator::{RangeIterator, SkipListIterator};
+pub use lock_free::{LockFreeIterator, LockFreeRangeIterator, LockFreeSkipList};
 use node::Link;
 
 const MAX_HEIGHT: usize = 16;

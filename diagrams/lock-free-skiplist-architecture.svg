@@ -1,0 +1,356 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 720" width="1240" height="720">
+  <defs>
+    <style>
+      .sans { font-family: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+      .title { font-size: 20px; font-weight: 600; fill: #1F1E1C; }
+      .figtag { font-size: 11px; font-weight: 600; fill: #787268; letter-spacing: 0.8px; }
+      .sec-title { font-size: 13.5px; font-weight: 600; fill: #1F1E1C; }
+      .card-title { font-size: 12.5px; font-weight: 600; fill: #1F1E1C; }
+      .body { font-size: 11.2px; fill: #57524A; }
+      .muted { font-size: 10.2px; fill: #787268; }
+      .code { font-size: 10.5px; fill: #1F1E1C; }
+      .code-muted { font-size: 10px; fill: #5E5950; }
+      .rose-text { font-size: 10.2px; font-weight: 600; fill: #A63F3F; }
+      .sage-text { font-size: 10.5px; font-weight: 600; fill: #3E6B50; }
+      .terra-text { font-size: 10.5px; font-weight: 600; fill: #9E472A; }
+      .bar-label { font-size: 11px; fill: #B8B2A6; }
+      .bar-val { font-size: 12.2px; font-weight: 600; fill: #FAF9F5; }
+    </style>
+
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#7B97AE"/>
+    </marker>
+    <marker id="arrow-terra" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#C96848"/>
+    </marker>
+    <marker id="arrow-sage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#5D8C70"/>
+    </marker>
+    <marker id="arrow-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#C96B6B"/>
+    </marker>
+  </defs>
+
+  <!-- Museum-Matte Outer Frame -->
+  <rect x="0" y="0" width="1240" height="720" rx="14" fill="#E5E4DC"/>
+  <!-- Warm Paper Inner Canvas -->
+  <rect x="12" y="12" width="1216" height="696" rx="12" fill="#FAFAF7" stroke="#D7D4CA" stroke-width="1"/>
+
+  <!-- Header -->
+  <text x="44" y="44" class="mono figtag">FIGURE 02 · LOCK-FREE CONCURRENT SKIPLIST (LockFreeSkipList&lt;K, V&gt;)</text>
+  <text x="44" y="74" class="sans title">基于 Arena 的无锁并发跳表架构：CAS 塔链、8 分片字节 Arena 与 EBR 在线回收</text>
+
+  <!-- Right Header Pill -->
+  <rect x="902" y="38" width="294" height="30" rx="15" fill="#EBEAE3"/>
+  <circle cx="919" cy="53" r="4" fill="#5D8C70"/>
+  <text x="931" y="57" class="mono code-muted">无锁多写多读 · 8 分片 · crossbeam-epoch</text>
+
+  <!-- =================================================================== -->
+  <!-- LEFT COLUMN: Workers & Epoch Guard Boundary -->
+  <!-- =================================================================== -->
+  <rect x="44" y="102" width="234" height="514" rx="10" fill="#F2EFE7" stroke="#D5D0C4" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="62" y="128" class="sans sec-title">并发线程与 Guard 边界</text>
+  <text x="62" y="145" class="mono muted">src/lock_free/mod.rs</text>
+
+  <!-- Workers Stack -->
+  <rect x="60" y="160" width="202" height="84" rx="8" fill="#FFFFFF" stroke="#DDD9CE"/>
+  <text x="74" y="180" class="sans card-title">多写 / 多读工作线程</text>
+  <rect x="74" y="191" width="52" height="22" rx="4" fill="#EBEAE3"/>
+  <text x="100" y="206" text-anchor="middle" class="mono code-muted">T0</text>
+  <rect x="134" y="191" width="52" height="22" rx="4" fill="#EBEAE3"/>
+  <text x="160" y="206" text-anchor="middle" class="mono code-muted">T1</text>
+  <rect x="194" y="191" width="54" height="22" rx="4" fill="#EBEAE3" stroke="#CFCAC0" stroke-dasharray="2 2"/>
+  <text x="221" y="206" text-anchor="middle" class="mono code-muted">T2..N</text>
+  <text x="74" y="232" class="sans muted">每线程长期复用 map.handle()</text>
+
+  <!-- Down arrow to Pinned -->
+  <line x1="161" y1="244" x2="161" y2="266" stroke="#5D8C70" stroke-width="1.5" marker-end="url(#arrow-sage)"/>
+  <text x="171" y="259" class="mono sage-text">handle.pin()</text>
+
+  <!-- Pinned Guard Card (Sage Accent) -->
+  <rect x="60" y="268" width="202" height="214" rx="8" fill="#FFFFFF" stroke="#7EA38C" stroke-width="1.3"/>
+  <rect x="60" y="268" width="202" height="30" rx="8" fill="#E7EFE9"/>
+  <rect x="60" y="286" width="202" height="12" fill="#E7EFE9"/>
+  <circle cx="76" cy="283" r="4" fill="#5D8C70"/>
+  <text x="88" y="287" class="sans card-title">Pinned&lt;'a, K, V&gt;</text>
+
+  <text x="74" y="317" class="mono code">guard: epoch::Guard</text>
+  <text x="74" y="335" class="sans muted">钉住当前纪元，保护未释放指针</text>
+
+  <rect x="74" y="348" width="174" height="24" rx="5" fill="#E8EEF3"/>
+  <text x="84" y="364" class="mono code">get · iter · scan</text>
+
+  <rect x="74" y="378" width="174" height="24" rx="5" fill="#F6E6DF"/>
+  <text x="84" y="394" class="mono code">insert · remove</text>
+
+  <rect x="74" y="410" width="174" height="34" rx="5" fill="#FAFAF7" stroke="#DFDCD2"/>
+  <text x="82" y="424" class="mono code-muted">last_update: *mut Node</text>
+  <text x="82" y="438" class="sans muted">Guard 内热点覆盖直达缓存</text>
+
+  <text x="74" y="460" class="sans muted">返回 &amp;V 与游标借用 Pinned</text>
+  <text x="74" y="473" class="sans muted">离开作用域立即 unpin 放行回收</text>
+
+  <!-- Exclusive Maintenance Card -->
+  <rect x="60" y="496" width="202" height="104" rx="8" fill="#FAFAF7" stroke="#D5D0C4"/>
+  <text x="74" y="517" class="sans card-title">独占维护接口（&amp;mut self）</text>
+  <rect x="74" y="527" width="174" height="22" rx="4" fill="#EBEAE3"/>
+  <text x="84" y="542" class="mono code">compact() · clear()</text>
+  <text x="74" y="567" class="sans body">批次间隙按 L0 顺序重建新表</text>
+  <text x="74" y="585" class="sans muted">整体释放稀疏碎片块（需 Clone）</text>
+
+  <!-- =================================================================== -->
+  <!-- UPPER-RIGHT PANEL: Multi-Level Lock-Free CAS Index -->
+  <!-- =================================================================== -->
+  <rect x="306" y="102" width="890" height="246" rx="10" fill="#FFFFFF" stroke="#DDD9CE" stroke-width="1"/>
+  <text x="328" y="128" class="sans sec-title">无锁多层 CAS 索引与并发写删协议</text>
+  <text x="900" y="128" class="mono muted">L0 为线性化权威层 · 低位 bit 0 为冻结位</text>
+
+  <!-- Head Tower + 128B Isolated Count -->
+  <rect x="326" y="144" width="96" height="142" rx="8" fill="#E8EEF3" stroke="#7B97AE" stroke-width="1.2"/>
+  <text x="374" y="163" text-anchor="middle" class="sans card-title">Head 哨兵</text>
+  <text x="374" y="177" text-anchor="middle" class="mono muted">AtomicPtr[16]</text>
+  <rect x="338" y="186" width="72" height="18" rx="3" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="374" y="199" text-anchor="middle" class="mono code-muted">L3</text>
+  <rect x="338" y="210" width="72" height="18" rx="3" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="374" y="223" text-anchor="middle" class="mono code-muted">L2</text>
+  <rect x="338" y="234" width="72" height="18" rx="3" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="374" y="247" text-anchor="middle" class="mono code-muted">L1</text>
+  <rect x="338" y="258" width="72" height="18" rx="3" fill="#FFFFFF" stroke="#B9C9D6"/>
+  <text x="374" y="271" text-anchor="middle" class="mono code-muted">L0</text>
+
+  <!-- 128B Cache Line Isolation Cut + Count(len) positioned cleanly above L3 -->
+  <line x1="436" y1="142" x2="436" y2="186" stroke="#C7C1B5" stroke-width="1.2" stroke-dasharray="3 3"/>
+  <rect x="444" y="142" width="144" height="40" rx="6" fill="#F2EFE7" stroke="#D5D0C4"/>
+  <text x="516" y="158" text-anchor="middle" class="mono code">len: Count (align 128)</text>
+  <text x="516" y="174" text-anchor="middle" class="sans muted">独立 128B 缓存行 · 隔绝伪共享</text>
+
+  <!-- Node K=10 (Live, height 3) -->
+  <rect x="546" y="206" width="110" height="80" rx="6" fill="#FAFAF7" stroke="#B5B0A4" stroke-width="1.1"/>
+  <rect x="554" y="210" width="94" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="601" y="223" text-anchor="middle" class="mono code-muted">L2 · AtomicPtr</text>
+  <rect x="554" y="234" width="94" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="601" y="247" text-anchor="middle" class="mono code-muted">L1 · AtomicPtr</text>
+  <rect x="554" y="258" width="94" height="22" rx="3" fill="#E8EEF3"/>
+  <text x="601" y="273" text-anchor="middle" class="mono code">K=10 · val→</text>
+
+  <!-- Node K=20 (Deleted / Frozen, Soft Rose Callout) -->
+  <rect x="708" y="228" width="122" height="58" rx="6" fill="#F9E8E8" stroke="#C96B6B" stroke-width="1.3"/>
+  <rect x="716" y="234" width="106" height="18" rx="3" fill="#FFFFFF" stroke="#E2AAAA"/>
+  <text x="769" y="247" text-anchor="middle" class="mono rose-text">L1 | 1 (FROZEN)</text>
+  <rect x="716" y="258" width="106" height="22" rx="3" fill="#FFFFFF" stroke="#E2AAAA"/>
+  <text x="769" y="273" text-anchor="middle" class="mono rose-text">K=20 · val=null</text>
+
+  <!-- Bypass CAS Arc over deleted K=20 (cleanly below L2, with lollipop callout above L3) -->
+  <path d="M 656 239 Q 769 218 880 239" fill="none" stroke="#C96B6B" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-rose)"/>
+  <line x1="769" y1="170" x2="769" y2="226" stroke="#C96B6B" stroke-width="1.1" stroke-dasharray="2 2"/>
+  <circle cx="769" cy="228" r="3" fill="#C96B6B"/>
+  <rect x="688" y="148" width="162" height="24" rx="12" fill="#F9E8E8" stroke="#E2AAAA"/>
+  <text x="769" y="164" text-anchor="middle" class="sans rose-text">冻结后帮摘链 CAS · refs−1</text>
+
+  <!-- Node K=30 (Newly Inserted, Terracotta Spotlight) -->
+  <rect x="882" y="182" width="126" height="104" rx="6" fill="#F6E6DF" stroke="#CF785A" stroke-width="1.3"/>
+  <rect x="890" y="186" width="110" height="18" rx="3" fill="#FFFFFF" stroke="#E0B6A6"/>
+  <text x="945" y="199" text-anchor="middle" class="mono code-muted">L3 · path[3] CAS</text>
+  <rect x="890" y="210" width="110" height="18" rx="3" fill="#FFFFFF" stroke="#E0B6A6"/>
+  <text x="945" y="223" text-anchor="middle" class="mono code-muted">L2 · path[2] CAS</text>
+  <rect x="890" y="234" width="110" height="18" rx="3" fill="#FFFFFF" stroke="#E0B6A6"/>
+  <text x="945" y="247" text-anchor="middle" class="mono code-muted">L1 · path[1] CAS</text>
+  <rect x="890" y="258" width="110" height="22" rx="3" fill="#FFFFFF" stroke="#CF785A"/>
+  <text x="945" y="273" text-anchor="middle" class="mono terra-text">K=30 · L0 CAS★</text>
+
+  <!-- Annotation Pill above K=30 -->
+  <rect x="866" y="148" width="194" height="24" rx="12" fill="#F6E6DF" stroke="#E0B6A6"/>
+  <text x="963" y="164" text-anchor="middle" class="sans terra-text">① L0 CAS 线性化 → ② 高层复用路径</text>
+
+  <!-- Node K=40 (Live, height 2) -->
+  <rect x="1054" y="230" width="80" height="56" rx="6" fill="#FAFAF7" stroke="#B5B0A4" stroke-width="1.1"/>
+  <rect x="1062" y="234" width="64" height="18" rx="3" fill="#E8EEF3"/>
+  <text x="1094" y="247" text-anchor="middle" class="mono code-muted">L1</text>
+  <rect x="1062" y="258" width="64" height="22" rx="3" fill="#E8EEF3"/>
+  <text x="1094" y="273" text-anchor="middle" class="mono code">K=40</text>
+
+  <!-- Null -->
+  <rect x="1152" y="230" width="28" height="56" rx="5" fill="#F2EFE7" stroke="#D5D0C4" stroke-dasharray="2 2"/>
+  <text x="1166" y="262" text-anchor="middle" class="mono muted">∅</text>
+
+  <!-- Horizontal Forward Links -->
+  <!-- L3: Head -> K=30 -->
+  <line x1="410" y1="195" x2="880" y2="195" stroke="#7B97AE" stroke-width="1.3" marker-end="url(#arrow-slate)"/>
+  <!-- L2: Head -> K=10 -> K=30 -->
+  <line x1="410" y1="219" x2="544" y2="219" stroke="#7B97AE" stroke-width="1.3" marker-end="url(#arrow-slate)"/>
+  <line x1="656" y1="219" x2="880" y2="219" stroke="#7B97AE" stroke-width="1.3" marker-end="url(#arrow-slate)"/>
+  <!-- L1: Head -> K=10 -> K=20(deleted) -> K=30 -> K=40 -> null -->
+  <line x1="410" y1="243" x2="544" y2="243" stroke="#7B97AE" stroke-width="1.3" marker-end="url(#arrow-slate)"/>
+  <line x1="656" y1="243" x2="706" y2="243" stroke="#C96B6B" stroke-width="1.2" stroke-dasharray="2 2" marker-end="url(#arrow-rose)"/>
+  <line x1="830" y1="243" x2="880" y2="243" stroke="#C96B6B" stroke-width="1.2" stroke-dasharray="2 2" marker-end="url(#arrow-rose)"/>
+  <line x1="1008" y1="243" x2="1052" y2="243" stroke="#7B97AE" stroke-width="1.3" marker-end="url(#arrow-slate)"/>
+  <line x1="1134" y1="243" x2="1150" y2="243" stroke="#7B97AE" stroke-width="1.2" marker-end="url(#arrow-slate)"/>
+  <!-- L0: Head -> K=10 -> K=20 -> K=30 -> K=40 -> null -->
+  <line x1="410" y1="269" x2="544" y2="269" stroke="#7B97AE" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="656" y1="269" x2="706" y2="269" stroke="#C96B6B" stroke-width="1.3" stroke-dasharray="2 2" marker-end="url(#arrow-rose)"/>
+  <line x1="830" y1="269" x2="880" y2="269" stroke="#C96B6B" stroke-width="1.3" stroke-dasharray="2 2" marker-end="url(#arrow-rose)"/>
+  <line x1="1008" y1="269" x2="1052" y2="269" stroke="#7B97AE" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+  <line x1="1134" y1="269" x2="1150" y2="269" stroke="#7B97AE" stroke-width="1.4" marker-end="url(#arrow-slate)"/>
+
+  <!-- Bottom 3 Protocol Summary Pills inside Upper-Right Panel -->
+  <rect x="326" y="302" width="268" height="32" rx="6" fill="#F2EFE7"/>
+  <circle cx="340" cy="318" r="3.5" fill="#7B97AE"/>
+  <text x="350" y="322" class="sans body">点查：高层精确命中早退，遇删节点帮摘链</text>
+
+  <rect x="606" y="302" width="280" height="32" rx="6" fill="#F6E6DF"/>
+  <circle cx="620" cy="318" r="3.5" fill="#CF785A"/>
+  <text x="630" y="322" class="sans body">覆盖：单字 CAS 替换 value，不重建 Tower</text>
+
+  <rect x="898" y="302" width="282" height="32" rx="6" fill="#F9E8E8"/>
+  <circle cx="912" cy="318" r="3.5" fill="#C96B6B"/>
+  <text x="922" y="322" class="sans body">删除：swap(null) 线性化 → 冻结各层并摘链</text>
+
+  <!-- =================================================================== -->
+  <!-- LOWER-CENTER PANEL: Sharded Byte Arena & Inline Record Layout -->
+  <!-- =================================================================== -->
+  <rect x="306" y="370" width="570" height="246" rx="10" fill="#F2EFE7" stroke="#D5D0C4" stroke-width="1"/>
+  <text x="326" y="395" class="sans sec-title">8 分片无锁字节 Arena 与内联记录布局</text>
+  <text x="720" y="395" class="mono muted">src/lock_free/arena.rs</text>
+
+  <!-- Top half: 2 Sharded Arenas (Nodes & Values) -->
+  <rect x="324" y="408" width="262" height="72" rx="8" fill="#FFFFFF" stroke="#7B97AE" stroke-width="1.1"/>
+  <text x="338" y="427" class="mono code">nodes: ShardedArena&lt;Node&gt;</text>
+  <text x="338" y="442" class="sans muted">按 tid % 8 分散写入竞争 · 4 KiB 块 CAS 推进</text>
+  <!-- 8 mini shard pills -->
+  <rect x="338" y="450" width="26" height="19" rx="3" fill="#E8EEF3" stroke="#7B97AE"/>
+  <text x="351" y="463" text-anchor="middle" class="mono code-muted">0</text>
+  <rect x="368" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="381" y="463" text-anchor="middle" class="mono code-muted">1</text>
+  <rect x="398" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="411" y="463" text-anchor="middle" class="mono code-muted">2</text>
+  <rect x="428" y="450" width="26" height="19" rx="3" fill="#E8EEF3" stroke="#7B97AE"/>
+  <text x="441" y="463" text-anchor="middle" class="mono code-muted">3</text>
+  <rect x="458" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="471" y="463" text-anchor="middle" class="mono code-muted">4</text>
+  <rect x="488" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="501" y="463" text-anchor="middle" class="mono code-muted">5</text>
+  <rect x="518" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="531" y="463" text-anchor="middle" class="mono code-muted">6</text>
+  <rect x="548" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="561" y="463" text-anchor="middle" class="mono code-muted">7</text>
+
+  <rect x="598" y="408" width="262" height="72" rx="8" fill="#FFFFFF" stroke="#DDD9CE" stroke-width="1.1"/>
+  <text x="612" y="427" class="mono code">values: ShardedArena&lt;Value&gt;</text>
+  <text x="612" y="442" class="sans muted">值对象不可变发布，支持并发读旧版本</text>
+  <rect x="612" y="450" width="26" height="19" rx="3" fill="#F6E6DF" stroke="#CF785A"/>
+  <text x="625" y="463" text-anchor="middle" class="mono code-muted">0</text>
+  <rect x="642" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="655" y="463" text-anchor="middle" class="mono code-muted">1</text>
+  <rect x="672" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="685" y="463" text-anchor="middle" class="mono code-muted">2</text>
+  <rect x="702" y="450" width="26" height="19" rx="3" fill="#F6E6DF" stroke="#CF785A"/>
+  <text x="715" y="463" text-anchor="middle" class="mono code-muted">3</text>
+  <rect x="732" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="745" y="463" text-anchor="middle" class="mono code-muted">4</text>
+  <rect x="762" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="775" y="463" text-anchor="middle" class="mono code-muted">5</text>
+  <rect x="792" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="805" y="463" text-anchor="middle" class="mono code-muted">6</text>
+  <rect x="822" y="450" width="26" height="19" rx="3" fill="#EBEAE3"/>
+  <text x="835" y="463" text-anchor="middle" class="mono code-muted">7</text>
+
+  <!-- Bottom half: Contiguous Record Layouts -->
+  <rect x="324" y="492" width="536" height="110" rx="8" fill="#FFFFFF" stroke="#DDD9CE"/>
+  <text x="340" y="512" class="sans card-title">块内连续记录布局（每条记录前置 Arc&lt;Block&gt; 维持块存活）</text>
+
+  <!-- Node Record Bar -->
+  <rect x="340" y="523" width="76" height="28" rx="4" fill="#E7EFE9" stroke="#7EA38C"/>
+  <text x="378" y="541" text-anchor="middle" class="mono sage-text">Arc&lt;Blk&gt;</text>
+  <rect x="416" y="523" width="56" height="28" rx="4" fill="#EBEAE3" stroke="#C5C0B4"/>
+  <text x="444" y="541" text-anchor="middle" class="mono code">key</text>
+  <rect x="472" y="523" width="90" height="28" rx="4" fill="#E8EEF3" stroke="#7B97AE"/>
+  <text x="517" y="541" text-anchor="middle" class="mono code">value: *mut V</text>
+  <rect x="562" y="523" width="54" height="28" rx="4" fill="#EBEAE3" stroke="#C5C0B4"/>
+  <text x="589" y="541" text-anchor="middle" class="mono code">refs</text>
+  <rect x="616" y="523" width="52" height="28" rx="4" fill="#EBEAE3" stroke="#C5C0B4"/>
+  <text x="642" y="541" text-anchor="middle" class="mono code">height</text>
+  <rect x="668" y="523" width="176" height="28" rx="4" fill="#F6E6DF" stroke="#CF785A"/>
+  <text x="756" y="541" text-anchor="middle" class="mono terra-text">tower[0..h] (内联变长)</text>
+
+  <!-- Value Record Bar + Pointer from node.value -->
+  <rect x="444" y="566" width="76" height="26" rx="4" fill="#E7EFE9" stroke="#7EA38C"/>
+  <text x="482" y="583" text-anchor="middle" class="mono sage-text">Arc&lt;Blk&gt;</text>
+  <rect x="520" y="566" width="88" height="26" rx="4" fill="#F6E6DF" stroke="#CF785A"/>
+  <text x="564" y="583" text-anchor="middle" class="mono code">Value(V)</text>
+
+  <path d="M 517 551 L 517 559 L 564 559 L 564 564" fill="none" stroke="#7B97AE" stroke-width="1.3" marker-end="url(#arrow-slate)"/>
+  <text x="622" y="583" class="sans muted">Node align(2) · Value 独立块支持原地 CAS 替换</text>
+
+  <!-- =================================================================== -->
+  <!-- LOWER-RIGHT PANEL: EBR Online Reclamation -->
+  <!-- =================================================================== -->
+  <rect x="898" y="370" width="298" height="246" rx="10" fill="#E7EFE9" stroke="#7EA38C" stroke-width="1.2"/>
+  <text x="916" y="395" class="sans sec-title">EBR 在线回收引擎</text>
+  <text x="916" y="411" class="mono sage-text">Collector + DeferredPanic</text>
+
+  <!-- Step 1: Retire -->
+  <rect x="914" y="422" width="266" height="52" rx="7" fill="#FFFFFF" stroke="#B7CEBF"/>
+  <text x="928" y="440" class="sans card-title">① 延迟提交（Allocation::retire）</text>
+  <text x="928" y="456" class="sans body">旧值立即入队 · 节点待 refs 归零后入队</text>
+  <text x="928" y="469" class="sans muted">refs = 已链层数 + 高层构造者 RAII 守卫</text>
+
+  <line x1="1047" y1="474" x2="1047" y2="486" stroke="#5D8C70" stroke-width="1.3" marker-end="url(#arrow-sage)"/>
+
+  <!-- Step 2: Grace Period -->
+  <rect x="914" y="488" width="266" height="44" rx="7" fill="#FFFFFF" stroke="#B7CEBF"/>
+  <text x="928" y="506" class="sans card-title">② 等待纪元推进（Grace Period）</text>
+  <text x="928" y="522" class="sans body">所有活跃 Guard 离开旧纪元，确认无读者</text>
+
+  <line x1="1047" y1="532" x2="1047" y2="544" stroke="#5D8C70" stroke-width="1.3" marker-end="url(#arrow-sage)"/>
+
+  <!-- Step 3: Reclaim & Free Block -->
+  <rect x="914" y="546" width="266" height="56" rx="7" fill="#FFFFFF" stroke="#B7CEBF"/>
+  <text x="928" y="564" class="sans card-title">③ 析构记录并归还 4 KiB Block</text>
+  <text x="928" y="580" class="sans body">drop_in_place 载荷 + 释放前置 Arc&lt;Block&gt;</text>
+  <text x="928" y="594" class="sans muted">块内全部记录退净后整块自动 dealloc</text>
+
+  <!-- =================================================================== -->
+  <!-- CONNECTING FLOW ARROWS (Zero Crossings) -->
+  <!-- =================================================================== -->
+  <!-- Pinned -> CAS Index -->
+  <line x1="262" y1="360" x2="288" y2="360" stroke="#7B97AE" stroke-width="1.5"/>
+  <path d="M 288 360 L 288 224 L 304 224" fill="none" stroke="#7B97AE" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+  <path d="M 262 390 L 294 390 L 294 268 L 304 268" fill="none" stroke="#C96848" stroke-width="1.5" marker-end="url(#arrow-terra)"/>
+
+  <!-- CAS Index -> Sharded Arena (alloc) -->
+  <line x1="590" y1="348" x2="590" y2="368" stroke="#7B97AE" stroke-width="1.5" marker-end="url(#arrow-slate)"/>
+  <rect x="598" y="349" width="114" height="17" rx="4" fill="#FAFAF7"/>
+  <text x="603" y="361" class="mono muted">alloc Node / Value</text>
+
+  <!-- CAS Index -> EBR (retire) -->
+  <line x1="1047" y1="348" x2="1047" y2="368" stroke="#5D8C70" stroke-width="1.5" marker-end="url(#arrow-sage)"/>
+  <rect x="1054" y="349" width="116" height="17" rx="4" fill="#FAFAF7"/>
+  <text x="1060" y="361" class="mono sage-text">retire(guard)</text>
+
+  <!-- EBR -> Arena (drop Arc<Block>) -->
+  <line x1="898" y1="574" x2="878" y2="574" stroke="#5D8C70" stroke-width="1.5" marker-end="url(#arrow-sage)"/>
+
+  <!-- =================================================================== -->
+  <!-- BOTTOM QUANTITATIVE OUTCOME BAR (Grounded Charcoal) -->
+  <!-- =================================================================== -->
+  <rect x="44" y="636" width="1152" height="58" rx="8" fill="#262522"/>
+  <text x="66" y="659" class="mono bar-label">10 万键并发实测（含 EBR）</text>
+  <text x="66" y="679" class="sans bar-val">Apple M1 · 每操作独立 pin</text>
+
+  <line x1="258" y1="650" x2="258" y2="682" stroke="#45423C" stroke-width="1"/>
+  <text x="278" y="659" class="sans bar-label">4 读 8 写（写 均/P99）</text>
+  <text x="278" y="679" class="mono bar-val">740.9 / 1,625 ns</text>
+
+  <line x1="466" y1="650" x2="466" y2="682" stroke="#45423C" stroke-width="1"/>
+  <text x="486" y="659" class="sans bar-label">8 写插新键（均/P99）</text>
+  <text x="486" y="679" class="mono bar-val">715.0 / 1,625 ns</text>
+
+  <line x1="674" y1="650" x2="674" y2="682" stroke="#45423C" stroke-width="1"/>
+  <text x="694" y="659" class="sans bar-label">4 写随机覆盖（均/P99）</text>
+  <text x="694" y="679" class="mono bar-val">341.0 / 1,250 ns</text>
+
+  <line x1="894" y1="650" x2="894" y2="682" stroke="#45423C" stroke-width="1"/>
+  <text x="914" y="659" class="sans bar-label">8 写 20 轮持续覆盖内存</text>
+  <text x="914" y="679" class="mono bar-val">7.03 → 7.08 MiB 稳态</text>
+</svg>
