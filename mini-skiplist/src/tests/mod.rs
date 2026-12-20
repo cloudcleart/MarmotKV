@@ -21,3 +21,6 @@ fn assert_levels<K: Ord + std::fmt::Debug, V>(
     }
     assert_eq!(links, [None; crate::MAX_HEIGHT]);
 }
+
+#[cfg(loom)]
+mod loom;

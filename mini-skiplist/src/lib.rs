@@ -5,6 +5,7 @@
 use std::ops::RangeBounds;
 
 pub mod arena;
+pub mod concurrent;
 mod iterator;
 #[allow(unsafe_code)]
 mod node;

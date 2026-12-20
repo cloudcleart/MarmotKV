@@ -31,4 +31,15 @@ jobs:
           # Use portable ChaCha20 code under the interpreter.
           RUSTFLAGS: '--cfg chacha20_backend="soft"'
           MIRIFLAGS: '-Zmiri-strict-provenance'
-        run: cargo +nightly-2025-02-28 miri test --locked -p mini-skiplist --lib --test arena
+        run: cargo +nightly-2025-02-28 miri test --locked -p mini-skiplist --lib --test arena --test concurrent
+
+  loom:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Model skip list publication and writer serialization
+        env:
+          RUSTFLAGS: '--cfg loom'
+        run: cargo test --locked -p mini-skiplist --lib tests::loom

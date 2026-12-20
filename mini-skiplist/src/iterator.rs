@@ -60,6 +60,16 @@ impl<'a, K, V> Iterator for SkipListIterator<'a, K, V> {
     }
 }
 
+pub(crate) fn check_bounds<K: Ord>(bounds: &impl RangeBounds<K>) {
+    match (bounds.start_bound(), bounds.end_bound()) {
+        (Excluded(a), Excluded(b)) if a == b => panic!("both bounds exclude the same key"),
+        (Included(a) | Excluded(a), Included(b) | Excluded(b)) if a > b => {
+            panic!("range start exceeds end")
+        }
+        _ => {}
+    }
+}
+
 /// An ascending scan that owns its bounds and borrows the entries.
 pub struct RangeIterator<'a, K, V, R> {
     iter: SkipListIterator<'a, K, V>,
@@ -68,14 +78,7 @@ pub struct RangeIterator<'a, K, V, R> {
 
 impl<'a, K: Ord, V, R: RangeBounds<K>> RangeIterator<'a, K, V, R> {
     pub(super) fn scan_range(list: &'a SkipList<K, V>, bounds: R) -> Self {
-        match (bounds.start_bound(), bounds.end_bound()) {
-            (Excluded(a), Excluded(b)) if a == b => panic!("both bounds exclude the same key"),
-            (Included(a) | Excluded(a), Included(b) | Excluded(b)) if a > b => {
-                panic!("range start exceeds end")
-            }
-            _ => {}
-        }
-
+        check_bounds(&bounds);
         let mut iter = list.iter();
         match bounds.start_bound() {
             Unbounded => {}
