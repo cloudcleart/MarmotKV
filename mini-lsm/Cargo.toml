@@ -19,7 +19,7 @@ required-features = ["cli"]
 [dependencies]
 anyhow = "1"
 bytes = "1"
-crossbeam-skiplist = "0.1"
+mini-skiplist = { path = "../mini-skiplist" }
 parking_lot = "0.12"
 ouroboros = "0.18"
 moka = { version = "0.12", features = ["sync"] }
@@ -35,3 +35,7 @@ rustyline = { version = "17", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+[[bench]]
+name = "memtable_read"
+harness = false

@@ -151,17 +151,24 @@ fn over_aligned_values_drop_once_across_blocks() {
     #[repr(align(256))]
     struct Value(Arc<()>);
     let token = Arc::new(());
+    let replacement = Arc::new(());
     let map = LockFreeSkipList::new();
     let n = if cfg!(miri) { 32 } else { 1000 };
     for i in 0..n {
         map.insert(i, Value(token.clone()));
+        // Overwriting moves the current value out of the inline fast path.
+        let old = map.insert(i, Value(replacement.clone())).unwrap();
+        assert!(Arc::ptr_eq(&token, &old.0));
+        assert_eq!(std::ptr::from_ref(old).addr() % 256, 0);
         let v = map.remove(&i).unwrap();
-        assert!(Arc::ptr_eq(&token, &v.0));
+        assert!(Arc::ptr_eq(&replacement, &v.0));
         assert_eq!(std::ptr::from_ref(v).addr() % 256, 0);
     }
     assert_eq!(Arc::strong_count(&token), n + 1);
+    assert_eq!(Arc::strong_count(&replacement), n + 1);
     drop(map);
     assert_eq!(Arc::strong_count(&token), 1);
+    assert_eq!(Arc::strong_count(&replacement), 1);
 }
 
 #[test]

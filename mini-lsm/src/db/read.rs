@@ -24,7 +24,7 @@ use super::engine::LsmStorageInner;
 use super::lsm_iterator::{FusedIterator, LsmIterator};
 use super::mem_table::{map_bound, map_key_bound_plus_ts};
 use super::mvcc::txn::TxnIterator;
-use crate::internal_key::{KeySlice, TS_RANGE_BEGIN, TS_RANGE_END};
+use crate::internal_key::{KeySlice, TS_RANGE_BEGIN};
 use crate::iterators::{
     StorageIterator, merge_iterator::MergeIterator, two_merge_iterator::TwoMergeIterator,
 };
@@ -67,14 +67,17 @@ impl LsmStorageInner {
             Arc::clone(&guard)
         };
 
-        let lower = Bound::Included(KeySlice::from_slice(key, TS_RANGE_BEGIN));
-        let upper = Bound::Included(KeySlice::from_slice(key, TS_RANGE_END));
-        let mut memtable_iters = Vec::with_capacity(snapshot.imm_memtables.len() + 1);
-        memtable_iters.push(Box::new(snapshot.memtable.scan(lower, upper)));
-        for memtable in &snapshot.imm_memtables {
-            memtable_iters.push(Box::new(memtable.scan(lower, upper)));
+        // MemTables are strictly ordered newest-to-oldest, and within each
+        // MemTable keys are sorted by `(user_key ASC, ts DESC)`. Return
+        // immediately on the first visible entry without building iterators.
+        if let Some(value) = snapshot.memtable.get_with_ts(key, read_ts) {
+            return Ok((!value.is_empty()).then_some(value));
         }
-        let memtable_iter = MergeIterator::create(memtable_iters);
+        for memtable in &snapshot.imm_memtables {
+            if let Some(value) = memtable.get_with_ts(key, read_ts) {
+                return Ok((!value.is_empty()).then_some(value));
+            }
+        }
 
         // Point lookup only needs SSTs whose key range and bloom filter may
         // contain the target key.
@@ -100,8 +103,6 @@ impl LsmStorageInner {
             }
         }
 
-        let l0_iter = MergeIterator::create(l0_iters);
-
         // Each lower level is a sorted run, so read it with concat instead of
         // opening every SST as an independent merge input.
         let mut level_iters = Vec::with_capacity(snapshot.levels.len());
@@ -113,15 +114,24 @@ impl LsmStorageInner {
                     level_ssts.push(table);
                 }
             }
-            level_iters.push(Box::new(SstConcatIterator::create_and_seek_to_key(
-                level_ssts,
-                KeySlice::from_slice(key, TS_RANGE_BEGIN),
-            )?));
+            if !level_ssts.is_empty() {
+                level_iters.push(Box::new(SstConcatIterator::create_and_seek_to_key(
+                    level_ssts,
+                    KeySlice::from_slice(key, TS_RANGE_BEGIN),
+                )?));
+            }
+        }
+
+        if l0_iters.is_empty() && level_iters.is_empty() {
+            return Ok(None);
         }
 
         let iter = LsmIterator::new(
             TwoMergeIterator::create(
-                TwoMergeIterator::create(memtable_iter, l0_iter)?,
+                TwoMergeIterator::create(
+                    MergeIterator::create(Vec::new()),
+                    MergeIterator::create(l0_iters),
+                )?,
                 MergeIterator::create(level_iters),
             )?,
             Bound::Unbounded,

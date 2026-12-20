@@ -17,10 +17,9 @@ pub mod watermark;
 
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 
-use crossbeam_skiplist::SkipMap;
 use parking_lot::Mutex;
 
 use self::{txn::Transaction, watermark::Watermark};
@@ -73,8 +72,9 @@ impl LsmMvccInner {
         Arc::new(Transaction {
             read_ts,
             inner,
-            local_storage: Arc::new(SkipMap::new()),
-            committed: Arc::new(AtomicBool::new(false)),
+            local_storage: OnceLock::new(),
+            committed: AtomicBool::new(false),
+            has_empty_key: AtomicBool::new(false),
             key_hashes: serializable.then(|| Mutex::new((HashSet::new(), HashSet::new()))),
         })
     }

@@ -185,7 +185,7 @@ impl<K: Ord, V> SwmrSkipList<K, V> {
         }
 
         #[cfg(not(all(test, loom)))]
-        let height = crate::height_from_bits(rand::random());
+        let height = crate::height_from_bits(crate::random_bits());
         // Exercise both base and upper publication in every model execution.
         #[cfg(all(test, loom))]
         let height = 2;

@@ -13,7 +13,7 @@
 // limitations under the License.
 use anyhow::{Context, Result, bail, ensure};
 use bytes::{Buf, BufMut, Bytes};
-use crossbeam_skiplist::SkipMap;
+use mini_skiplist::LockFreeSkipList;
 use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -39,7 +39,10 @@ impl Wal {
         })
     }
 
-    pub fn recover(path: impl AsRef<Path>, skiplist: &SkipMap<KeyBytes, Bytes>) -> Result<Self> {
+    pub fn recover(
+        path: impl AsRef<Path>,
+        skiplist: &LockFreeSkipList<KeyBytes, Bytes>,
+    ) -> Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
             .append(true)
@@ -75,6 +78,7 @@ impl Wal {
                     "malformed WAL record key length"
                 );
                 let key_len = batch_cursor.get_u16() as usize;
+                ensure!(key_len != 0, "malformed WAL record: empty key");
                 ensure!(
                     batch_cursor.remaining() >= key_len + 8 + 2,
                     "malformed WAL record key"
@@ -108,6 +112,7 @@ impl Wal {
     pub fn put_batch(&self, data: &[(KeySlice, &[u8])]) -> Result<()> {
         let mut body = Vec::new();
         for (key, value) in data {
+            ensure!(!key.is_empty(), "key must not be empty");
             ensure!(key.key_len() <= u16::MAX as usize, "WAL key is too large");
             ensure!(value.len() <= u16::MAX as usize, "WAL value is too large");
             body.put_u16(key.key_len() as u16);

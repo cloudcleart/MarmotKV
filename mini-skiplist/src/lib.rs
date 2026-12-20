@@ -25,6 +25,34 @@ fn height_from_bits(bits: u32) -> usize {
     (1 + bits.trailing_zeros() as usize).min(MAX_HEIGHT)
 }
 
+/// Fast thread-local xorshift64* PRNG for skip list tower heights.
+/// Avoids cryptographic RNG overhead and cross-thread seed contention.
+#[cfg(not(all(test, loom)))]
+fn random_bits() -> u32 {
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static SEED: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+    thread_local! {
+        static STATE: Cell<u64> = Cell::new(
+            SEED.fetch_add(0x9e37_79b9_7f4a_7c15, Relaxed) | 1
+        );
+    }
+    STATE.with(|cell| {
+        let mut x = cell.get();
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        cell.set(x);
+        (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as u32
+    })
+}
+
+#[cfg(all(test, loom))]
+fn random_bits() -> u32 {
+    0
+}
+
 /// An ordered map with arena-backed nodes.
 ///
 /// ```compile_fail,E0277
@@ -54,7 +82,7 @@ impl<K, V> SkipList<K, V> {
         list.splice(
             key,
             value,
-            height_from_bits(rand::random()),
+            height_from_bits(random_bits()),
             &[None; MAX_HEIGHT],
         );
         list
@@ -160,7 +188,7 @@ impl<K: Ord, V> SkipList<K, V> {
         {
             return Some(self.replace_value(ptr, value));
         }
-        self.splice(key, value, height_from_bits(rand::random()), &prev);
+        self.splice(key, value, height_from_bits(random_bits()), &prev);
         None
     }
 

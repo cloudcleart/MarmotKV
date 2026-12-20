@@ -16,21 +16,21 @@ use std::{
     collections::HashSet,
     ops::Bound,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
 
 use anyhow::{Result, bail};
 use bytes::Bytes;
-use crossbeam_skiplist::{SkipMap, map::Entry};
+use mini_skiplist::LockFreeSkipList;
 use ouroboros::self_referencing;
 use parking_lot::Mutex;
 
 use crate::{
     db::engine::{LsmStorageInner, WriteBatchRecord},
     db::lsm_iterator::{FusedIterator, LsmIterator},
-    db::mem_table::map_bound,
+    db::mem_table::{MapRange, map_bound, scan_range},
     db::mvcc::CommittedTxnData,
     iterators::{StorageIterator, two_merge_iterator::TwoMergeIterator},
 };
@@ -38,13 +38,19 @@ use crate::{
 pub struct Transaction {
     pub(crate) read_ts: u64,
     pub(crate) inner: Arc<LsmStorageInner>,
-    pub(crate) local_storage: Arc<SkipMap<Bytes, Bytes>>,
-    pub(crate) committed: Arc<AtomicBool>,
+    pub(crate) local_storage: OnceLock<Arc<LockFreeSkipList<Bytes, Bytes>>>,
+    pub(crate) committed: AtomicBool,
+    pub(crate) has_empty_key: AtomicBool,
     /// Key hashes tracked as `(write_set, read_set)` when serializable validation is enabled.
     pub(crate) key_hashes: Option<Mutex<(HashSet<u32>, HashSet<u32>)>>,
 }
 
 impl Transaction {
+    fn local_storage_mut(&self) -> &Arc<LockFreeSkipList<Bytes, Bytes>> {
+        self.local_storage
+            .get_or_init(|| Arc::new(LockFreeSkipList::new()))
+    }
+
     pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
         self.ensure_not_committed();
         // Record the lookup before any early return, including reads that miss.
@@ -53,24 +59,40 @@ impl Transaction {
             let (_, read_set) = &mut *key_hashes;
             read_set.insert(farmhash::hash32(key));
         }
-        if let Some(entry) = self.local_storage.get(key) {
-            if entry.value().is_empty() {
+        if let Some(local) = self.local_storage.get()
+            && let Some(value) = local.get_by(|stored| stored.as_ref().cmp(key))
+        {
+            if value.is_empty() {
                 return Ok(None);
             }
-            return Ok(Some(entry.value().clone()));
+            return Ok(Some(value.clone()));
         }
         self.inner.get_with_ts(key, self.read_ts)
     }
 
     pub fn scan(self: &Arc<Self>, lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> Result<TxnIterator> {
         self.ensure_not_committed();
-        let mut local_iter = TxnLocalIteratorBuilder {
-            map: self.local_storage.clone(),
-            iter_builder: |map| map.range((map_bound(lower), map_bound(upper))),
-            item: (Bytes::new(), Bytes::new()),
-        }
-        .build();
-        local_iter.next()?;
+        let local_iter = match self.local_storage.get() {
+            Some(local) => {
+                let mut iter = TxnLocalIteratorBuilder {
+                    map: Some(local.clone()),
+                    iter_builder: |map| {
+                        map.as_ref()
+                            .and_then(|m| scan_range(m, map_bound(lower), map_bound(upper)))
+                    },
+                    item: (Bytes::new(), Bytes::new()),
+                }
+                .build();
+                iter.next()?;
+                iter
+            }
+            None => TxnLocalIteratorBuilder {
+                map: None,
+                iter_builder: |_| None,
+                item: (Bytes::new(), Bytes::new()),
+            }
+            .build(),
+        };
 
         TxnIterator::create(
             self.clone(),
@@ -81,9 +103,14 @@ impl Transaction {
         )
     }
 
+    /// An empty key invalidates the transaction. Commit will reject all writes.
     pub fn put(&self, key: &[u8], value: &[u8]) {
         self.ensure_not_committed();
-        self.local_storage
+        if key.is_empty() {
+            self.has_empty_key.store(true, Ordering::SeqCst);
+            return;
+        }
+        self.local_storage_mut()
             .insert(Bytes::copy_from_slice(key), Bytes::copy_from_slice(value));
         if let Some(key_hashes) = &self.key_hashes {
             let mut key_hashes = key_hashes.lock();
@@ -92,21 +119,18 @@ impl Transaction {
         }
     }
 
+    /// Stage a tombstone. As with put, an empty key invalidates the transaction.
     pub fn delete(&self, key: &[u8]) {
-        self.ensure_not_committed();
-        self.local_storage
-            .insert(Bytes::copy_from_slice(key), Bytes::new());
-        if let Some(key_hashes) = &self.key_hashes {
-            let mut key_hashes = key_hashes.lock();
-            let (write_set, _) = &mut *key_hashes;
-            write_set.insert(farmhash::hash32(key));
-        }
+        self.put(key, &[]);
     }
 
     pub fn commit(&self) -> Result<()> {
         self.committed
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .expect("cannot operate on committed transaction");
+        if self.has_empty_key.load(Ordering::SeqCst) {
+            bail!("key must not be empty");
+        }
 
         // Keep validation, the physical write, and metadata publication in one commit phase.
         let _commit_guard = self.inner.mvcc().commit_lock.lock();
@@ -131,15 +155,20 @@ impl Transaction {
 
         let batch = self
             .local_storage
-            .iter()
-            .map(|entry| {
-                if entry.value().is_empty() {
-                    WriteBatchRecord::Del(entry.key().clone())
-                } else {
-                    WriteBatchRecord::Put(entry.key().clone(), entry.value().clone())
-                }
+            .get()
+            .map(|local| {
+                local
+                    .iter()
+                    .map(|(key, value)| {
+                        if value.is_empty() {
+                            WriteBatchRecord::Del(key.clone())
+                        } else {
+                            WriteBatchRecord::Put(key.clone(), value.clone())
+                        }
+                    })
+                    .collect::<Vec<_>>()
             })
-            .collect::<Vec<_>>();
+            .unwrap_or_default();
 
         let commit_ts = self.inner.write_batch_inner(&batch)?;
 
@@ -188,25 +217,22 @@ impl Drop for Transaction {
     }
 }
 
-type SkipMapRangeIter<'a> =
-    crossbeam_skiplist::map::Range<'a, Bytes, (Bound<Bytes>, Bound<Bytes>), Bytes, Bytes>;
-
 #[self_referencing]
 pub struct TxnLocalIterator {
-    /// Stores a reference to the skipmap.
-    map: Arc<SkipMap<Bytes, Bytes>>,
+    /// Stores a reference to the skipmap when the transaction has local writes.
+    map: Option<Arc<LockFreeSkipList<Bytes, Bytes>>>,
     /// Stores a skipmap iterator that refers to the lifetime of `TxnLocalIterator` itself.
     #[borrows(map)]
     #[not_covariant]
-    iter: SkipMapRangeIter<'this>,
+    iter: MapRange<'this, Bytes>,
     /// Stores the current key-value pair.
     item: (Bytes, Bytes),
 }
 
 impl TxnLocalIterator {
-    fn entry_to_item(entry: Option<Entry<'_, Bytes, Bytes>>) -> (Bytes, Bytes) {
+    fn entry_to_item(entry: Option<(&Bytes, &Bytes)>) -> (Bytes, Bytes) {
         entry
-            .map(|entry| (entry.key().clone(), entry.value().clone()))
+            .map(|(key, value)| (key.clone(), value.clone()))
             .unwrap_or_else(|| (Bytes::new(), Bytes::new()))
     }
 }
@@ -227,7 +253,8 @@ impl StorageIterator for TxnLocalIterator {
     }
 
     fn next(&mut self) -> Result<()> {
-        let item = self.with_iter_mut(|iter| Self::entry_to_item(iter.next()));
+        let item =
+            self.with_iter_mut(|iter| Self::entry_to_item(iter.as_mut().and_then(Iterator::next)));
         self.with_mut(|fields| *fields.item = item);
         Ok(())
     }

@@ -17,14 +17,17 @@ pub(super) unsafe trait Record {
     fn layout(&self) -> Layout;
 }
 
-#[repr(transparent)]
+// The arena pointer is cast directly to *mut V. repr(C) puts V at offset
+// zero, and align(2) keeps its address distinct from the inline sentinel (1).
+#[repr(C, align(2))]
 pub(super) struct Value<V>(pub(super) V);
 
-// SAFETY: Transparent storage uses V's layout with one aligned slot even
-// for zero-sized values, so each insertion has a distinct address.
+// SAFETY: Aligned storage uses Self's layout with at least one aligned slot
+// even for zero-sized values, so each insertion has a distinct even address.
 unsafe impl<V> Record for Value<V> {
     fn layout(&self) -> Layout {
-        Layout::from_size_align(size_of::<V>().max(align_of::<V>()), align_of::<V>()).unwrap()
+        let align = align_of::<Self>();
+        Layout::from_size_align(size_of::<Self>().max(align), align).unwrap()
     }
 }
 

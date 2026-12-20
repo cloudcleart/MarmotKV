@@ -90,3 +90,20 @@ fn run_wal_recovery_test(compaction_options: CompactionOptions) {
     assert_eq!(&storage.get(b"1").unwrap().unwrap()[..], b"v20".as_slice());
     assert_eq!(storage.get(b"2").unwrap(), None);
 }
+
+#[test]
+fn wal_rejects_empty_key_even_with_valid_checksum() -> anyhow::Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("invalid.wal");
+    // Zero-length key, timestamp, zero-length value (tombstone).
+    let body = [0u8; 2 + 8 + 2];
+    let mut batch = (body.len() as u32).to_be_bytes().to_vec();
+    batch.extend_from_slice(&body);
+    batch.extend_from_slice(&crc32fast::hash(&body).to_be_bytes());
+    std::fs::write(&path, &batch)?;
+
+    let result = crate::db::mem_table::MemTable::recover_from_wal(0, &path);
+    assert!(result.is_err_and(|err| err.to_string().contains("empty key")));
+    assert_eq!(std::fs::read(path)?, batch);
+    Ok(())
+}

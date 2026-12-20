@@ -17,10 +17,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use bytes::Bytes;
-use crossbeam_skiplist::SkipMap;
-use crossbeam_skiplist::map::Entry;
+use mini_skiplist::{LockFreeRangeIterator, LockFreeSkipList};
 use ouroboros::self_referencing;
 
 use crate::db::wal::Wal;
@@ -28,13 +27,13 @@ use crate::internal_key::{KeyBytes, KeySlice, TS_DEFAULT, TS_RANGE_BEGIN, TS_RAN
 use crate::iterators::StorageIterator;
 use crate::table::SsTableBuilder;
 
-/// A basic mem-table based on crossbeam-skiplist.
+/// A mem-table whose arena lives until the last iterator releases its Arc.
 /// map: the skipmap that stores the key-value pairs in memory.
 /// wal: the optional WAL instance for durability.
 /// id: the unique identifier for this mem-table, which can be used as the file name when flushing to SSTable.
 /// approximate_size: an atomic variable to keep track of the approximate size of the mem-table, which can be used for flushing strategy.
 pub struct MemTable {
-    map: Arc<SkipMap<KeyBytes, Bytes>>,
+    map: Arc<LockFreeSkipList<KeyBytes, Bytes>>,
     wal: Option<Wal>,
     id: usize,
     approximate_size: Arc<AtomicUsize>,
@@ -49,7 +48,7 @@ pub(crate) fn map_bound(bound: Bound<&[u8]>) -> Bound<Bytes> {
     }
 }
 
-/// Convert a borrowed internal-key bound into an owned bound for `SkipMap::range`.
+/// Convert a borrowed internal-key bound into an owned bound for `LockFreeSkipList::scan`.
 pub(crate) fn map_key_bound(bound: Bound<KeySlice>) -> Bound<KeyBytes> {
     match bound {
         Bound::Included(key) => Bound::Included(KeyBytes::from_bytes_with_ts(
@@ -87,7 +86,7 @@ impl MemTable {
     /// Create a new mem-table.
     pub fn create(id: usize) -> Self {
         Self {
-            map: Arc::new(SkipMap::new()),
+            map: Arc::new(LockFreeSkipList::new()),
             wal: None,
             id,
             approximate_size: Arc::new(AtomicUsize::new(0)),
@@ -97,7 +96,7 @@ impl MemTable {
     /// Create a new mem-table with WAL
     pub fn create_with_wal(id: usize, path: impl AsRef<Path>) -> Result<Self> {
         Ok(Self {
-            map: Arc::new(SkipMap::new()),
+            map: Arc::new(LockFreeSkipList::new()),
             wal: Some(Wal::create(path)?),
             id,
             approximate_size: Arc::new(AtomicUsize::new(0)),
@@ -106,11 +105,11 @@ impl MemTable {
 
     /// Create a memtable from WAL
     pub fn recover_from_wal(id: usize, path: impl AsRef<Path>) -> Result<Self> {
-        let map = Arc::new(SkipMap::new());
+        let map = Arc::new(LockFreeSkipList::new());
         let wal = Wal::recover(path, &map)?;
         let approximate_size = map
             .iter()
-            .map(|entry| entry.key().raw_len() + entry.value().len())
+            .map(|(key, value)| key.raw_len() + value.len())
             .sum();
         Ok(Self {
             map,
@@ -141,14 +140,19 @@ impl MemTable {
 
     /// Get a value by key.
     pub fn get(&self, key: KeySlice) -> Option<Bytes> {
-        let key = KeyBytes::from_bytes_with_ts(
-            // `Bytes` only borrows this slice for the duration of the lookup.
-            Bytes::from_static(unsafe {
-                std::mem::transmute::<&[u8], &'static [u8]>(key.key_ref())
-            }),
-            key.ts(),
-        );
-        self.map.get(&key).map(|entry| entry.value().clone())
+        self.map
+            .get_by(|stored| stored.as_key_slice().cmp(&key))
+            .cloned()
+    }
+
+    /// Return the newest visible value for `key` at `<= read_ts` without
+    /// allocating range bounds or constructing an iterator.
+    pub fn get_with_ts(&self, key: &[u8], read_ts: u64) -> Option<Bytes> {
+        let target = KeySlice::from_slice(key, read_ts);
+        let (found_key, value) = self
+            .map
+            .lower_bound_by(|stored| stored.as_key_slice().cmp(&target))?;
+        (found_key.key_ref() == key).then(|| value.clone())
     }
 
     /// Put a key-value pair into the mem-table.
@@ -160,10 +164,16 @@ impl MemTable {
         self.put_batch(&[(key, value)])
     }
 
-    /// Implement this in week 3, day 5; if you want to implement this earlier, use `&[u8]` as the key type.
+    /// Reject the entire batch before publishing any entry. With a WAL,
+    /// validation happens during encoding, before the batch is appended.
     pub fn put_batch(&self, data: &[(KeySlice, &[u8])]) -> Result<()> {
         if let Some(ref wal) = self.wal {
             wal.put_batch(data)?;
+        } else {
+            ensure!(
+                data.iter().all(|(key, _)| !key.is_empty()),
+                "key must not be empty"
+            );
         }
 
         let mut estimated_size = 0;
@@ -191,7 +201,7 @@ impl MemTable {
         let (lower, upper) = (map_key_bound(lower), map_key_bound(upper));
         let mut iter = MemTableIteratorBuilder {
             map: self.map.clone(),
-            iter_builder: |map| map.range((lower, upper)),
+            iter_builder: |map| scan_range(map, lower, upper),
             item: (KeyBytes::new(), Bytes::new()),
         }
         .build();
@@ -201,8 +211,8 @@ impl MemTable {
 
     /// Flush the mem-table to SSTable.
     pub fn flush(&self, builder: &mut SsTableBuilder) -> Result<()> {
-        for entry in self.map.iter() {
-            builder.add(entry.key().as_key_slice(), entry.value().as_ref());
+        for (key, value) in self.map.iter() {
+            builder.add(key.as_key_slice(), value.as_ref());
         }
         Ok(())
     }
@@ -221,34 +231,41 @@ impl MemTable {
     }
 }
 
-type SkipMapRangeIter<'a> = crossbeam_skiplist::map::Range<
-    'a,
-    KeyBytes,
-    (Bound<KeyBytes>, Bound<KeyBytes>),
-    KeyBytes,
-    Bytes,
->;
+pub(crate) type MapRange<'a, K> = Option<LockFreeRangeIterator<'a, K, Bytes, (Bound<K>, Bound<K>)>>;
 
-/// An iterator over a range of `SkipMap`. This is a self-referential structure and please refer to week 1, day 2
-/// chapter for more information.
-///
-/// This is part of week 1, day 2.
+/// MVCC timestamp expansion can invert equal user-key bounds. The engine
+/// treats empty ranges as exhausted, while the skip list rejects inverted bounds.
+pub(crate) fn scan_range<K: Ord>(
+    map: &LockFreeSkipList<K, Bytes>,
+    lower: Bound<K>,
+    upper: Bound<K>,
+) -> MapRange<'_, K> {
+    use Bound::*;
+    let nonempty = match (&lower, &upper) {
+        (Unbounded, _) | (_, Unbounded) => true,
+        (Included(a), Included(b)) => a <= b,
+        (Included(a) | Excluded(a), Included(b) | Excluded(b)) => a < b,
+    };
+    nonempty.then(|| map.scan((lower, upper)))
+}
+
+/// The cursor borrows the map owned by this iterator.
 #[self_referencing]
 pub struct MemTableIterator {
     /// Stores a reference to the skipmap.
-    map: Arc<SkipMap<KeyBytes, Bytes>>,
+    map: Arc<LockFreeSkipList<KeyBytes, Bytes>>,
     /// Stores a skipmap iterator that refers to the lifetime of `MemTableIterator` itself.
     #[borrows(map)]
     #[not_covariant]
-    iter: SkipMapRangeIter<'this>,
+    iter: MapRange<'this, KeyBytes>,
     /// Stores the current key-value pair.
     item: (KeyBytes, Bytes),
 }
 
 impl MemTableIterator {
-    fn entry_to_item(entry: Option<Entry<'_, KeyBytes, Bytes>>) -> (KeyBytes, Bytes) {
+    fn entry_to_item(entry: Option<(&KeyBytes, &Bytes)>) -> (KeyBytes, Bytes) {
         entry
-            .map(|entry| (entry.key().clone(), entry.value().clone()))
+            .map(|(key, value)| (key.clone(), value.clone()))
             .unwrap_or_else(|| (KeyBytes::new(), Bytes::new()))
     }
 }
@@ -269,7 +286,8 @@ impl StorageIterator for MemTableIterator {
     }
 
     fn next(&mut self) -> Result<()> {
-        let item = self.with_iter_mut(|iter| Self::entry_to_item(iter.next()));
+        let item =
+            self.with_iter_mut(|iter| Self::entry_to_item(iter.as_mut().and_then(Iterator::next)));
         self.with_mut(|fields| *fields.item = item);
         Ok(())
     }
