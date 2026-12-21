@@ -111,7 +111,9 @@ fn run(
     verify(&db, expected)?;
     db.close()?;
 
-    let mode = if cfg!(feature = "group-commit") {
+    let mode = if cfg!(feature = "parallel-write") {
+        "parallel"
+    } else if cfg!(feature = "group-commit") {
         "group"
     } else {
         "direct"

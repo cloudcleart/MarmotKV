@@ -8,6 +8,8 @@ publish = false
 default = ["cli"]
 # Trade queueing overhead for bounded writer handoff under contention.
 group-commit = []
+# Concurrent MemTable installation with ordered publication.
+parallel-write = []
 cli = ["dep:clap", "dep:nom", "dep:rand", "dep:rustyline"]
 
 [[bin]]

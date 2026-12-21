@@ -21,6 +21,7 @@ pub(crate) mod lsm_iterator;
 pub(crate) mod manifest;
 pub(crate) mod mem_table;
 pub(crate) mod mvcc;
+mod ordered_write;
 mod read;
 mod recovery;
 pub(crate) mod wal;

@@ -34,8 +34,7 @@ pub(crate) struct CommittedTxnData {
 }
 
 pub(crate) struct LsmMvccInner {
-    /// Serializes physical commits and remembers the first unrecoverable write failure.
-    pub(crate) write_lock: Mutex<Option<String>>,
+    pub(super) order: super::ordered_write::WriteOrder,
     pub(super) writers: super::write_queue::WriteQueue,
     pub(crate) commit_lock: Mutex<()>,
     pub(crate) ts: Arc<Mutex<(u64, Watermark)>>,
@@ -45,7 +44,7 @@ pub(crate) struct LsmMvccInner {
 impl LsmMvccInner {
     pub fn new(initial_ts: u64) -> Self {
         Self {
-            write_lock: Mutex::new(None),
+            order: super::ordered_write::WriteOrder::new(initial_ts),
             writers: Default::default(),
             commit_lock: Mutex::new(()),
             ts: Arc::new(Mutex::new((initial_ts, Watermark::new()))),

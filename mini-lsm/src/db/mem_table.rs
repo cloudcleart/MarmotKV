@@ -184,7 +184,7 @@ impl MemTable {
     }
 
     /// The caller has validated the entire request before queueing it.
-    pub(super) fn put_owned_batch(&self, ts: u64, batch: super::write_queue::Batch) -> Result<()> {
+    pub(super) fn append_wal(&self, ts: u64, batch: &super::write_queue::Batch) -> Result<()> {
         if let Some(ref wal) = self.wal {
             wal.put_batch(
                 batch
@@ -192,12 +192,15 @@ impl MemTable {
                     .map(|(k, v)| (KeySlice::from_slice(k, ts), v.as_ref())),
             )?;
         }
+        Ok(())
+    }
+
+    pub(super) fn install_batch(&self, ts: u64, batch: super::write_queue::Batch) {
         self.insert_batch(
             batch
                 .into_iter()
                 .map(|(k, v)| (KeyBytes::from_bytes_with_ts(k, ts), v)),
         );
-        Ok(())
     }
 
     fn insert_batch(&self, entries: impl Iterator<Item = (KeyBytes, Bytes)>) {

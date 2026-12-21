@@ -51,15 +51,31 @@ impl LsmStorageInner {
         }
 
         let mvcc = self.mvcc();
-        mvcc.writers
-            .submit(data, &mvcc.write_lock, |batch| self.commit_batch(batch))
+        if cfg!(feature = "parallel-write") && !self.options.serializable {
+            return mvcc.order.submit(
+                |ts| {
+                    let table = self.state.read().memtable.clone();
+                    table.append_wal(ts, &data)?;
+                    Ok(move || {
+                        table.install_batch(ts, data);
+                        table.approximate_size() >= self.options.target_sst_size
+                    })
+                },
+                || self.force_freeze_memtable(&self.state_lock.lock()),
+                |ts| mvcc.update_commit_ts(ts),
+            );
+        }
+        mvcc.writers.submit(data, &mvcc.order.write_lock, |batch| {
+            self.commit_batch(batch)
+        })
     }
 
     fn commit_batch(&self, batch: Batch) -> Result<u64> {
         let ts = self.mvcc().latest_commit_ts() + 1;
         let size = {
             let guard = self.state.read();
-            guard.memtable.put_owned_batch(ts, batch)?;
+            guard.memtable.append_wal(ts, &batch)?;
+            guard.memtable.install_batch(ts, batch);
             guard.memtable.approximate_size()
         };
         self.try_freeze(size)?;
@@ -147,15 +163,27 @@ impl LsmStorageInner {
         Ok(())
     }
 
+    fn freeze_for_flush(&self) -> Result<MutexGuard<'_, ()>> {
+        let freeze = || {
+            let state_lock = self.state_lock.lock();
+            self.freeze_if_nonempty(&state_lock)?;
+            Ok(state_lock)
+        };
+        if cfg!(feature = "parallel-write") && !self.options.serializable {
+            self.mvcc().order.barrier(freeze)
+        } else {
+            freeze()
+        }
+    }
+
     pub(super) fn flush_one(&self) -> Result<()> {
-        let state_lock = self.state_lock.lock();
-        self.freeze_if_nonempty(&state_lock)?;
+        let state_lock = self.freeze_for_flush()?;
         self.try_flush_next_imm_memtable(&state_lock)?;
         Ok(())
     }
 
     pub(super) fn flush_all(&self) -> Result<()> {
-        self.freeze_if_nonempty(&self.state_lock.lock())?;
+        drop(self.freeze_for_flush()?);
         // Release the lock between tables so writers and compaction can progress.
         while self.try_flush_next_imm_memtable(&self.state_lock.lock())? {}
         Ok(())

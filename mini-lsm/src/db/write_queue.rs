@@ -2,7 +2,7 @@
 //! Each request still has its own timestamp, WAL frame and completion.
 use std::collections::VecDeque;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use bytes::Bytes;
 use crossbeam_channel::{Sender, bounded};
 use parking_lot::Mutex;
@@ -33,7 +33,7 @@ impl WriteQueue {
     pub(super) fn submit(
         &self,
         batch: Batch,
-        write_lock: &Mutex<Option<String>>,
+        write_lock: &Mutex<super::ordered_write::State>,
         apply: impl Fn(Batch) -> Result<u64>,
     ) -> Result<u64> {
         let (leader, batch) = if cfg!(feature = "group-commit") {
@@ -45,15 +45,13 @@ impl WriteQueue {
             (None, batch)
         };
 
-        let mut failure = write_lock.lock();
+        let mut state = write_lock.lock();
         let mut commit = |batch| {
-            if let Some(error) = failure.as_ref() {
-                bail!("writes stopped after failed commit: {error}");
-            }
+            state.check()?;
             apply(batch).inspect_err(|error| {
                 // I/O failure may leave a partial WAL frame or an installed but
                 // unpublished batch. Never reuse its timestamp.
-                *failure = Some(format!("{error:#}"));
+                state.failure = Some(format!("{error:#}"));
             })
         };
         let own = commit(batch);
