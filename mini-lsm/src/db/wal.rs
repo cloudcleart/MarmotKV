@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 use anyhow::{Context, Result, bail, ensure};
-use bytes::{Buf, BufMut, Bytes};
+use bytes::{Buf, Bytes};
 use mini_skiplist::LockFreeSkipList;
 use parking_lot::Mutex;
 use std::fs::{File, OpenOptions};
@@ -108,26 +108,37 @@ impl Wal {
         })
     }
 
-    /// Implement this in week 3, day 5; if you want to implement this earlier, use `&[u8]` as the key type.
-    pub fn put_batch(&self, data: &[(KeySlice, &[u8])]) -> Result<()> {
-        let mut body = Vec::new();
+    pub(super) fn checked_len(prefix: usize, key: &[u8], value: &[u8]) -> Result<usize> {
+        ensure!(!key.is_empty(), "key must not be empty");
+        ensure!(key.len() <= u16::MAX as usize, "WAL key is too large");
+        ensure!(value.len() <= u16::MAX as usize, "WAL value is too large");
+        // Two u16 lengths and one u64 timestamp per record.
+        let len = prefix
+            .checked_add(12 + key.len() + value.len())
+            .context("WAL batch is too large")?;
+        ensure!(len <= u32::MAX as usize, "WAL batch is too large");
+        Ok(len)
+    }
+
+    pub fn put_batch<'a>(
+        &self,
+        data: impl Iterator<Item = (KeySlice<'a>, &'a [u8])>,
+    ) -> Result<()> {
+        // Encode directly into a single frame, reserving the length prefix.
+        let mut batch = smallvec::SmallVec::<[u8; 64]>::new();
+        batch.extend_from_slice(&[0; 4]);
         for (key, value) in data {
-            ensure!(!key.is_empty(), "key must not be empty");
-            ensure!(key.key_len() <= u16::MAX as usize, "WAL key is too large");
-            ensure!(value.len() <= u16::MAX as usize, "WAL value is too large");
-            body.put_u16(key.key_len() as u16);
-            body.put_slice(key.key_ref());
-            body.put_u64(key.ts());
-            body.put_u16(value.len() as u16);
-            body.put_slice(value);
+            Self::checked_len(batch.len() - 4, key.key_ref(), value)?;
+            batch.extend_from_slice(&(key.key_len() as u16).to_be_bytes());
+            batch.extend_from_slice(key.key_ref());
+            batch.extend_from_slice(&key.ts().to_be_bytes());
+            batch.extend_from_slice(&(value.len() as u16).to_be_bytes());
+            batch.extend_from_slice(value);
         }
-        ensure!(body.len() <= u32::MAX as usize, "WAL batch is too large");
-
-        let mut batch = Vec::with_capacity(4 + body.len() + 4);
-        batch.put_u32(body.len() as u32);
-        batch.put_slice(&body);
-        batch.put_u32(crc32fast::hash(&body));
-
+        let len = (batch.len() - 4) as u32;
+        batch[..4].copy_from_slice(&len.to_be_bytes());
+        let checksum = crc32fast::hash(&batch[4..]);
+        batch.extend_from_slice(&checksum.to_be_bytes());
         self.file.lock().write_all(&batch)?;
         Ok(())
     }

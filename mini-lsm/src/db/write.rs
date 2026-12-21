@@ -17,13 +17,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use bytes::Bytes;
 use parking_lot::MutexGuard;
 
 use super::engine::{LsmStorageInner, WriteBatchRecord};
 use super::manifest::ManifestRecord;
 use super::mem_table::MemTable;
-use crate::internal_key::KeySlice;
+use super::wal::Wal;
+use super::write_queue::Batch;
 use crate::table::SsTableBuilder;
 
 impl LsmStorageInner {
@@ -32,27 +34,34 @@ impl LsmStorageInner {
     /// Serializable callers must validate before entering this low-level path.
     pub fn write_batch_inner<T: AsRef<[u8]>>(&self, batch: &[WriteBatchRecord<T>]) -> Result<u64> {
         let _operation_guard = self.begin_operation()?;
-        let _write_guard = self.mvcc().write_lock.lock();
-        let ts = self.mvcc().latest_commit_ts() + 1;
-
-        let mut data = Vec::with_capacity(batch.len());
+        // Copy once on the calling thread. Queued requests must not borrow the
+        // caller's stack, and user AsRef code runs before taking write_lock.
+        let mut data = Batch::with_capacity(batch.len());
+        let mut wal_len = 0;
         for record in batch {
-            match record {
-                WriteBatchRecord::Put(key, value) => {
-                    data.push((KeySlice::from_slice(key.as_ref(), ts), value.as_ref()))
-                }
-                WriteBatchRecord::Del(key) => {
-                    data.push((KeySlice::from_slice(key.as_ref(), ts), b"".as_slice()))
-                }
+            let (key, value) = match record {
+                WriteBatchRecord::Put(k, v) => (k.as_ref(), v.as_ref()),
+                WriteBatchRecord::Del(k) => (k.as_ref(), &[][..]),
+            };
+            ensure!(!key.is_empty(), "key must not be empty");
+            if self.options.enable_wal {
+                wal_len = Wal::checked_len(wal_len, key, value)?;
             }
+            data.push((Bytes::copy_from_slice(key), Bytes::copy_from_slice(value)));
         }
 
+        let mvcc = self.mvcc();
+        mvcc.writers
+            .submit(data, &mvcc.write_lock, |batch| self.commit_batch(batch))
+    }
+
+    fn commit_batch(&self, batch: Batch) -> Result<u64> {
+        let ts = self.mvcc().latest_commit_ts() + 1;
         let size = {
             let guard = self.state.read();
-            guard.memtable.put_batch(&data)?;
+            guard.memtable.put_owned_batch(ts, batch)?;
             guard.memtable.approximate_size()
         };
-
         self.try_freeze(size)?;
         self.mvcc().update_commit_ts(ts);
         Ok(ts)

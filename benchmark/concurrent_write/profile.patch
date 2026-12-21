@@ -1,0 +1,111 @@
+--- a/mini-lsm/src/lib.rs
++++ b/mini-lsm/src/lib.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++
++#[macro_use]
++pub mod write_profile;
+
+ mod db;
+ mod internal_key;
+--- a/mini-lsm/src/db/write.rs
++++ b/mini-lsm/src/db/write.rs
+@@ -31,8 +31,11 @@
+     ///
+     /// Serializable callers must validate before entering this low-level path.
+     pub fn write_batch_inner<T: AsRef<[u8]>>(&self, batch: &[WriteBatchRecord<T>]) -> Result<u64> {
++        write_mark!(Enter);
+         let _operation_guard = self.begin_operation()?;
++        write_mark!(BeforeLock);
+         let _write_guard = self.mvcc().write_lock.lock();
++        write_mark!(Locked);
+         let ts = self.mvcc().latest_commit_ts() + 1;
+
+         let mut data = Vec::with_capacity(batch.len());
+@@ -49,12 +52,15 @@
+
+         let size = {
+             let guard = self.state.read();
++            write_mark!(Prepared);
+             guard.memtable.put_batch(&data)?;
+             guard.memtable.approximate_size()
+         };
+
+         self.try_freeze(size)?;
++        write_mark!(BeforePublish);
+         self.mvcc().update_commit_ts(ts);
++        write_mark!(Published);
+         Ok(ts)
+     }
+
+--- a/mini-lsm/src/db/mem_table.rs
++++ b/mini-lsm/src/db/mem_table.rs
+@@ -176,6 +176,7 @@
+             );
+         }
+
++        write_mark!(Validated);
+         let mut estimated_size = 0;
+         for (key, value) in data {
+             estimated_size += key.raw_len() + value.len();
+@@ -186,6 +187,7 @@
+         }
+         self.approximate_size
+             .fetch_add(estimated_size, Ordering::Relaxed);
++        write_mark!(Inserted);
+         Ok(())
+     }
+
+--- a/mini-lsm/benches/concurrent_write.rs
++++ b/mini-lsm/benches/concurrent_write.rs
+@@ -12,6 +12,7 @@
+
+ struct Sample {
+     call_ns: u64,
++    profile: mini_lsm::write_profile::WriteProfile,
+ }
+
+ fn measure<T: Sync>(
+@@ -35,7 +36,10 @@
+                         let now = Instant::now();
+                         write(entry);
+                         let call_ns = now.elapsed().as_nanos() as u64;
+-                        samples.push(Sample { call_ns });
++                        samples.push(Sample {
++                            call_ns,
++                            profile: mini_lsm::write_profile::take_write_profile(),
++                        });
+                     }
+                     (begin, Instant::now(), samples)
+                 })
+@@ -111,7 +115,7 @@
+     verify(&db, expected)?;
+     db.close()?;
+
+-    let mode = "base";
++    let mode = "profile";
+     let workload = if overwrite { "overwrite" } else { "insert" };
+     let report = |metric: &str, field: fn(&Sample) -> u64| {
+         let mut ns: Vec<_> = samples.iter().map(field).collect();
+@@ -125,5 +129,19 @@
+         Some(n) => format!("batch_{n}"),
+     };
+     report(&metric, |s| s.call_ns);
++    report("gate", |s| s.profile.gate.as_nanos() as u64);
++    report("wait", |s| s.profile.wait.as_nanos() as u64);
++    report("prepare", |s| s.profile.prepare.as_nanos() as u64);
++    report("wal_or_validate", |s| {
++        s.profile.wal_or_validate.as_nanos() as u64
++    });
++    report("insert", |s| s.profile.insert.as_nanos() as u64);
++    report("size_and_freeze", |s| {
++        s.profile.size_and_freeze.as_nanos() as u64
++    });
++    report("publish", |s| s.profile.publish.as_nanos() as u64);
++    report("locked_to_publish", |s| {
++        s.profile.locked_to_publish.as_nanos() as u64
++    });
+     Ok(())
+ }

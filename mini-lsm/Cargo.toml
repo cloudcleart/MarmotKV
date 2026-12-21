@@ -6,6 +6,8 @@ publish = false
 
 [features]
 default = ["cli"]
+# Trade queueing overhead for bounded writer handoff under contention.
+group-commit = []
 cli = ["dep:clap", "dep:nom", "dep:rand", "dep:rustyline"]
 
 [[bin]]
@@ -19,6 +21,7 @@ required-features = ["cli"]
 [dependencies]
 anyhow = "1"
 bytes = "1"
+smallvec = "1"
 mini-skiplist = { path = "../mini-skiplist" }
 parking_lot = "0.12"
 ouroboros = "0.18"
@@ -38,4 +41,8 @@ tempfile = "3"
 
 [[bench]]
 name = "memtable_read"
+harness = false
+
+[[bench]]
+name = "concurrent_write"
 harness = false

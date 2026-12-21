@@ -867,6 +867,7 @@ dependencies = [
  "rustyline",
  "serde",
  "serde_json",
+ "smallvec",
  "tempfile",
 ]
 

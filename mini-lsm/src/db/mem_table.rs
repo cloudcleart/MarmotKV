@@ -167,26 +167,47 @@ impl MemTable {
     /// Reject the entire batch before publishing any entry. With a WAL,
     /// validation happens during encoding, before the batch is appended.
     pub fn put_batch(&self, data: &[(KeySlice, &[u8])]) -> Result<()> {
+        ensure!(
+            data.iter().all(|(key, _)| !key.is_empty()),
+            "key must not be empty"
+        );
         if let Some(ref wal) = self.wal {
-            wal.put_batch(data)?;
-        } else {
-            ensure!(
-                data.iter().all(|(key, _)| !key.is_empty()),
-                "key must not be empty"
-            );
+            wal.put_batch(data.iter().copied())?;
         }
-
-        let mut estimated_size = 0;
-        for (key, value) in data {
-            estimated_size += key.raw_len() + value.len();
-            self.map.insert(
+        self.insert_batch(data.iter().map(|(key, value)| {
+            (
                 key.to_key_vec().into_key_bytes(),
                 Bytes::copy_from_slice(value),
-            );
+            )
+        }));
+        Ok(())
+    }
+
+    /// The caller has validated the entire request before queueing it.
+    pub(super) fn put_owned_batch(&self, ts: u64, batch: super::write_queue::Batch) -> Result<()> {
+        if let Some(ref wal) = self.wal {
+            wal.put_batch(
+                batch
+                    .iter()
+                    .map(|(k, v)| (KeySlice::from_slice(k, ts), v.as_ref())),
+            )?;
+        }
+        self.insert_batch(
+            batch
+                .into_iter()
+                .map(|(k, v)| (KeyBytes::from_bytes_with_ts(k, ts), v)),
+        );
+        Ok(())
+    }
+
+    fn insert_batch(&self, entries: impl Iterator<Item = (KeyBytes, Bytes)>) {
+        let mut estimated_size = 0;
+        for (key, value) in entries {
+            estimated_size += key.raw_len() + value.len();
+            self.map.insert(key, value);
         }
         self.approximate_size
             .fetch_add(estimated_size, Ordering::Relaxed);
-        Ok(())
     }
 
     pub fn sync_wal(&self) -> Result<()> {
