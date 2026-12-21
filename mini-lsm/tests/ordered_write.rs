@@ -305,3 +305,102 @@ fn successful_writers_observe_publication_across_short_and_long_gaps() {
     });
     assert_eq!(published.load(Relaxed), recovered + WRITERS as u64 * ROUNDS);
 }
+
+#[test]
+fn publication_stops_at_each_gap_and_wakes_the_next_waiters() {
+    let order = WriteOrder::new(0);
+    let visible = AtomicU64::new(0);
+    thread::scope(|scope| {
+        let mut releases = Vec::new();
+        let mut results = Vec::new();
+        for expected in 1..=4 {
+            let (entered, started) = mpsc::channel();
+            let (release, resume) = mpsc::channel();
+            let (sent, result) = mpsc::channel();
+            let order = &order;
+            let visible = &visible;
+            scope.spawn(move || {
+                let ts = order
+                    .submit(
+                        |ts| {
+                            assert_eq!(ts, expected);
+                            Ok(move || {
+                                entered.send(()).unwrap();
+                                if ts % 2 == 1 {
+                                    resume.recv_timeout(TIMEOUT).unwrap();
+                                }
+                                false
+                            })
+                        },
+                        || unreachable!(),
+                        |ts| visible.store(ts, SeqCst),
+                    )
+                    .unwrap();
+                sent.send(ts).unwrap();
+            });
+            started.recv_timeout(TIMEOUT).unwrap();
+            releases.push(release);
+            results.push(result);
+        }
+        // Let writers 2 and 4 exhaust their short waits behind different gaps.
+        assert!(matches!(
+            results[3].recv_timeout(Duration::from_millis(30)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert_eq!(visible.load(SeqCst), 0);
+        for i in [0, 2] {
+            releases[i].send(()).unwrap();
+            for j in [i, i + 1] {
+                assert_eq!(results[j].recv_timeout(TIMEOUT).unwrap(), j as u64 + 1);
+            }
+            assert_eq!(visible.load(SeqCst), i as u64 + 2);
+        }
+    });
+}
+
+#[test]
+fn installer_failure_releases_blocked_writer_without_advancing_visibility() {
+    let order = WriteOrder::new(17);
+    let (entered, first) = mpsc::channel();
+    let (fail, release) = mpsc::channel();
+    let (installed, second) = mpsc::channel();
+    let (finished, result) = mpsc::channel();
+    thread::scope(|scope| {
+        let order = &order;
+        let broken = scope.spawn(move || {
+            order.submit(
+                |_| {
+                    Ok(move || {
+                        entered.send(()).unwrap();
+                        release.recv_timeout(TIMEOUT).unwrap();
+                        panic!("failed installation");
+                    })
+                },
+                || unreachable!(),
+                |_| unreachable!(),
+            )
+        });
+        first.recv_timeout(TIMEOUT).unwrap();
+        scope.spawn(move || {
+            let outcome = order.submit(
+                |_| {
+                    Ok(|| {
+                        installed.send(()).unwrap();
+                        false
+                    })
+                },
+                || unreachable!(),
+                |_| unreachable!(),
+            );
+            finished.send(outcome).unwrap();
+        });
+        second.recv_timeout(TIMEOUT).unwrap();
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(30)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        fail.send(()).unwrap();
+        assert!(broken.join().is_err());
+        assert!(result.recv_timeout(TIMEOUT).unwrap().is_err());
+    });
+}

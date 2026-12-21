@@ -30,6 +30,8 @@ struct Publication {
     ready: usize,
     rotate_at: Option<u64>,
     barriers: usize,
+    // Lowest timestamp registered for a blocking wait, reset on broadcast.
+    first_waiter: Option<u64>,
     aborted: Option<String>,
 }
 
@@ -43,6 +45,29 @@ impl State {
 }
 
 impl Publication {
+    fn record(&mut self, ts: u64) {
+        let index = (ts - self.published - 1) as usize;
+        if index >= self.pending.len() {
+            self.pending.resize(index + 1, false);
+        }
+        self.pending[index] = true;
+        self.ready += 1;
+    }
+
+    fn advance(&mut self) {
+        if self.ready == self.pending.len() {
+            self.published += self.ready as u64;
+            self.ready = 0;
+            self.pending.clear();
+            return;
+        }
+        while self.pending.front() == Some(&true) {
+            self.pending.pop_front();
+            self.published += 1;
+            self.ready -= 1;
+        }
+    }
+
     fn check(&self) -> Result<()> {
         if let Some(error) = &self.aborted {
             bail!("publication aborted: {error}");
@@ -66,6 +91,20 @@ impl WriteOrder {
             visible: AtomicU64::new(recovered),
             changed: Condvar::new(),
         }
+    }
+
+    // Briefly poll the publication lock before joining the blocking queue.
+    // Avoid repeatedly writing the lock word while another writer owns it.
+    fn lock_publication(&self) -> MutexGuard<'_, Publication> {
+        for _ in 0..8 {
+            if !self.publication.is_locked()
+                && let Some(guard) = self.publication.try_lock()
+            {
+                return guard;
+            }
+            std::hint::spin_loop();
+        }
+        self.publication.lock()
     }
 
     fn admit(&self) -> Result<MutexGuard<'_, State>> {
@@ -126,36 +165,34 @@ impl WriteOrder {
             state.rotate_at = Some(admission.reserved);
             state
         } else {
-            self.publication.lock()
+            self.lock_publication()
         };
         state.check()?;
-        let index = (ts - state.published - 1) as usize;
-        if index >= state.pending.len() {
-            state.pending.resize(index + 1, false);
-        }
-        state.pending[index] = true;
-        state.ready += 1;
-
         let rotating = state.rotate_at.is_some();
-        if state.rotate_at == Some(state.published + state.ready as u64) {
-            rotate().inspect_err(|err| self.abort(&mut state, format!("{err:#}")))?;
-            state.rotate_at = None;
-            self.paused.store(state.barriers != 0, Ordering::Release);
-        }
-        if state.rotate_at.is_none() && state.pending.front() == Some(&true) {
-            let previous = state.published;
-            while state.pending.front() == Some(&true) {
-                state.pending.pop_front();
-                state.published += 1;
-                state.ready -= 1;
-            }
-            publish(state.published);
-            self.visible.store(state.published, Ordering::Release);
-            if rotating || state.barriers != 0 || state.published - previous > 1 {
-                self.changed.notify_all();
+        if !rotating && ts == state.published + 1 && state.pending.is_empty() {
+            // Common in-order completion needs no queue entry.
+            state.published = ts;
+        } else {
+            state.record(ts);
+            if !rotating {
+                state.advance();
+            } else if state.rotate_at == Some(state.published + state.ready as u64) {
+                rotate().inspect_err(|err| self.abort(&mut state, format!("{err:#}")))?;
+                state.rotate_at = None;
+                self.paused.store(state.barriers != 0, Ordering::Release);
+                state.advance();
             }
         }
         if state.published >= ts {
+            publish(state.published);
+            self.visible.store(state.published, Ordering::Release);
+            if rotating
+                || state.barriers != 0
+                || state.first_waiter.is_some_and(|ts| ts <= state.published)
+            {
+                state.first_waiter = None;
+                self.changed.notify_all();
+            }
             return Ok(ts);
         }
         drop(state);
@@ -172,6 +209,7 @@ impl WriteOrder {
         let mut state = self.publication.lock();
         while state.published < ts {
             state.check()?;
+            state.first_waiter = Some(state.first_waiter.map_or(ts, |first| first.min(ts)));
             self.changed.wait(&mut state);
         }
         Ok(ts)
