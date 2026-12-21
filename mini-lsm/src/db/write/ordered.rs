@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use anyhow::{Result, bail};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
-pub(super) struct WriteOrder {
+pub(crate) struct WriteOrder {
     // When both locks are needed, always take admission before publication.
     pub(super) write_lock: Mutex<State>,
     paused: AtomicBool,
@@ -77,7 +77,7 @@ impl Publication {
 }
 
 impl WriteOrder {
-    pub(super) fn new(recovered: u64) -> Self {
+    pub(crate) fn new(recovered: u64) -> Self {
         Self {
             write_lock: Mutex::new(State {
                 reserved: recovered,

@@ -12,127 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Batch commits, memtable rotation, and foreground and background flushes.
+//! WAL synchronization, memtable rotation, and foreground and background flushes.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
-use bytes::Bytes;
+use anyhow::Result;
 use parking_lot::MutexGuard;
 
-use super::engine::{LsmStorageInner, WriteBatchRecord};
-use super::manifest::ManifestRecord;
-use super::mem_table::MemTable;
-use super::wal::Wal;
-use super::write_queue::Batch;
+use crate::db::engine::LsmStorageInner;
+use crate::db::manifest::ManifestRecord;
+use crate::db::mem_table::MemTable;
 use crate::table::SsTableBuilder;
 
 impl LsmStorageInner {
-    /// Writes a batch directly and returns its commit timestamp.
-    ///
-    /// Serializable callers must validate before entering this low-level path.
-    pub fn write_batch_inner<T: AsRef<[u8]>>(&self, batch: &[WriteBatchRecord<T>]) -> Result<u64> {
-        let _operation_guard = self.begin_operation()?;
-        // Copy once on the calling thread. Queued requests must not borrow the
-        // caller's stack, and user AsRef code runs before taking write_lock.
-        let mut data = Batch::with_capacity(batch.len());
-        let mut wal_len = 0;
-        for record in batch {
-            let (key, value) = match record {
-                WriteBatchRecord::Put(k, v) => (k.as_ref(), v.as_ref()),
-                WriteBatchRecord::Del(k) => (k.as_ref(), &[][..]),
-            };
-            ensure!(!key.is_empty(), "key must not be empty");
-            if self.options.enable_wal {
-                wal_len = Wal::checked_len(wal_len, key, value)?;
-            }
-            data.push((Bytes::copy_from_slice(key), Bytes::copy_from_slice(value)));
-        }
-
-        let mvcc = self.mvcc();
-        if cfg!(feature = "parallel-write") && !self.options.serializable {
-            return mvcc.order.submit(
-                |ts| {
-                    let table = self.state.read().memtable.clone();
-                    table.append_wal(ts, &data)?;
-                    Ok(move || {
-                        table.install_batch(ts, data);
-                        table.approximate_size() >= self.options.target_sst_size
-                    })
-                },
-                || self.force_freeze_memtable(&self.state_lock.lock()),
-                |ts| mvcc.update_commit_ts(ts),
-            );
-        }
-        mvcc.writers.submit(data, &mvcc.order.write_lock, |batch| {
-            self.commit_batch(batch)
-        })
-    }
-
-    fn commit_batch(&self, batch: Batch) -> Result<u64> {
-        let ts = self.mvcc().latest_commit_ts() + 1;
-        let size = {
-            let guard = self.state.read();
-            guard.memtable.append_wal(ts, &batch)?;
-            guard.memtable.install_batch(ts, batch);
-            guard.memtable.approximate_size()
-        };
-        self.try_freeze(size)?;
-        self.mvcc().update_commit_ts(ts);
-        Ok(ts)
-    }
-
-    pub fn write_batch<T: AsRef<[u8]>>(
-        self: &Arc<Self>,
-        batch: &[WriteBatchRecord<T>],
-    ) -> Result<()> {
-        if !self.options.serializable {
-            self.write_batch_inner(batch)?;
-        } else {
-            // Route writes through Transaction::commit so their write set is published for
-            // validation by concurrent transactions.
-            let txn = self.mvcc().new_txn(self.clone(), self.options.serializable);
-            for record in batch {
-                match record {
-                    WriteBatchRecord::Put(key, value) => {
-                        txn.put(key.as_ref(), value.as_ref());
-                    }
-                    WriteBatchRecord::Del(key) => {
-                        txn.delete(key.as_ref());
-                    }
-                }
-            }
-            txn.commit()?;
-        }
-        Ok(())
-    }
-
-    /// Put a key-value pair into the storage by writing into the current memtable.
-    pub fn put(self: &Arc<Self>, key: &[u8], value: &[u8]) -> Result<()> {
-        if !self.options.serializable {
-            self.write_batch_inner(&[WriteBatchRecord::Put(key, value)])?;
-        } else {
-            let txn = self.mvcc().new_txn(self.clone(), self.options.serializable);
-            txn.put(key, value);
-            txn.commit()?;
-        }
-        Ok(())
-    }
-
-    /// Remove a key from the storage by writing an empty value.
-    pub fn delete(self: &Arc<Self>, key: &[u8]) -> Result<()> {
-        if !self.options.serializable {
-            self.write_batch_inner(&[WriteBatchRecord::Del(key)])?;
-        } else {
-            let txn = self.mvcc().new_txn(self.clone(), self.options.serializable);
-            txn.delete(key);
-            txn.commit()?;
-        }
-        Ok(())
-    }
-
-    fn try_freeze(&self, estimated_size: usize) -> Result<()> {
+    pub(super) fn try_freeze(&self, estimated_size: usize) -> Result<()> {
         if estimated_size >= self.options.target_sst_size {
             // Serialize state changes, then check again in case another writer
             // already froze the full memtable while this thread was waiting.
@@ -152,7 +46,7 @@ impl LsmStorageInner {
         self.sync_wal()
     }
 
-    pub(super) fn sync_wal(&self) -> Result<()> {
+    pub(in crate::db) fn sync_wal(&self) -> Result<()> {
         self.state.read().memtable.sync_wal()
     }
 
@@ -176,13 +70,13 @@ impl LsmStorageInner {
         }
     }
 
-    pub(super) fn flush_one(&self) -> Result<()> {
+    pub(in crate::db) fn flush_one(&self) -> Result<()> {
         let state_lock = self.freeze_for_flush()?;
         self.try_flush_next_imm_memtable(&state_lock)?;
         Ok(())
     }
 
-    pub(super) fn flush_all(&self) -> Result<()> {
+    pub(in crate::db) fn flush_all(&self) -> Result<()> {
         drop(self.freeze_for_flush()?);
         // Release the lock between tables so writers and compaction can progress.
         while self.try_flush_next_imm_memtable(&self.state_lock.lock())? {}
@@ -220,17 +114,12 @@ impl LsmStorageInner {
         Ok(())
     }
 
-    /// Tests use this to assert that a flush actually took place.
-    #[cfg(test)]
-    pub fn force_flush_next_imm_memtable(&self) -> Result<()> {
-        let flushed = self.try_flush_next_imm_memtable(&self.state_lock.lock())?;
-        assert!(flushed, "no immutable memtable to flush");
-        Ok(())
-    }
-
     /// Flush the earliest-created immutable memtable if one exists.
     /// Returns `Ok(true)` if a memtable was flushed, or `Ok(false)` if none remained.
-    fn try_flush_next_imm_memtable(&self, state_lock: &MutexGuard<'_, ()>) -> Result<bool> {
+    pub(crate) fn try_flush_next_imm_memtable(
+        &self,
+        state_lock: &MutexGuard<'_, ()>,
+    ) -> Result<bool> {
         // Immutable memtables are stored from newest to oldest, so the last one
         // is the earliest memtable and should be flushed first.
         let Some(memtable_to_flush) = ({

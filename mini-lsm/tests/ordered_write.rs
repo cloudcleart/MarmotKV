@@ -1,5 +1,5 @@
 //! Run the coordinator with controlled installers without adding hooks to the engine.
-#[path = "../src/db/ordered_write.rs"]
+#[path = "../src/db/write/ordered.rs"]
 mod ordered_write;
 
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};

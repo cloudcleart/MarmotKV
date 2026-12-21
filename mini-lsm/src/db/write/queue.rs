@@ -3,16 +3,15 @@
 use std::collections::VecDeque;
 
 use anyhow::Result;
-use bytes::Bytes;
 use crossbeam_channel::{Sender, bounded};
 use parking_lot::Mutex;
 
-// Keep the common one-record request inline, including when ownership changes.
-pub(super) type Batch = smallvec::SmallVec<[(Bytes, Bytes); 1]>;
+use super::Batch;
+
 const MAX_GROUP: usize = 16;
 
 #[derive(Default)]
-pub(super) struct WriteQueue {
+pub(crate) struct WriteQueue {
     state: Mutex<State>,
 }
 
@@ -33,7 +32,7 @@ impl WriteQueue {
     pub(super) fn submit(
         &self,
         batch: Batch,
-        write_lock: &Mutex<super::ordered_write::State>,
+        write_lock: &Mutex<super::ordered::State>,
         apply: impl Fn(Batch) -> Result<u64>,
     ) -> Result<u64> {
         let (leader, batch) = if cfg!(feature = "group-commit") {

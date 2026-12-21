@@ -184,7 +184,7 @@ impl MemTable {
     }
 
     /// The caller has validated the entire request before queueing it.
-    pub(super) fn append_wal(&self, ts: u64, batch: &super::write_queue::Batch) -> Result<()> {
+    pub(super) fn append_wal(&self, ts: u64, batch: &super::write::Batch) -> Result<()> {
         if let Some(ref wal) = self.wal {
             wal.put_batch(
                 batch
@@ -195,7 +195,7 @@ impl MemTable {
         Ok(())
     }
 
-    pub(super) fn install_batch(&self, ts: u64, batch: super::write_queue::Batch) {
+    pub(super) fn install_batch(&self, ts: u64, batch: super::write::Batch) {
         self.insert_batch(
             batch
                 .into_iter()

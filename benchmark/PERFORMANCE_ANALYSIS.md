@@ -151,7 +151,7 @@
 
 - **【实测数据】** `twitter-c12` 80 万次计时操作写入了 **960.17 MB** 逻辑数据（每轮触发约 50–60 次 16 MiB MemTable 冻结）。MarmotKV 结束时 `imm=4, L0=10..12, L3=23..28, L4=13..14, compaction_pending=true`，排空耗时 **7.442 s**（超过前台执行时间 7.169 s 本身！），P99 **41.1 µs**，Max **94.6 ms**；相比之下 RocksDB 前台跑出 **188.8k ops/s** 且排空仅 **0.008 s**。
 - **【代码分析结论】**
-  1. **前台同步 `fsync` 阻塞**：[mini-lsm/src/db/write.rs](../mini-lsm/src/db/write.rs#L156) 中 `force_freeze_memtable()` 在前台写线程直接执行 `wal.sync_all()` + `MANIFEST sync_all()` + `sync_dir()`。在 `twitter-c12` 高频冻结（每 ~16 MiB 一次，共 ~60 次）下，直接制造了 41 µs 的 P99 与 72–94 ms 的 Max 延迟毛刺。
+  1. **前台同步 `fsync` 阻塞**：[mini-lsm/src/db/write/flush.rs](../mini-lsm/src/db/write/flush.rs#L87) 中 `force_freeze_memtable()` 在前台写线程直接执行 `wal.sync_all()` + `MANIFEST sync_all()` + `sync_dir()`。在 `twitter-c12` 高频冻结（每 ~16 MiB 一次，共 ~60 次）下，直接制造了 41 µs 的 P99 与 72–94 ms 的 Max 延迟毛刺。
   2. **单线程 50 ms 轮询调度**：[mini-lsm/src/db/compaction.rs](../mini-lsm/src/db/compaction.rs) 硬编码 1 个 Flush 线程 + 1 个 Compaction 线程，采用 50 ms 定时轮询而非事件唤醒（Condvar/Channel），大对象高写放大场景下单个线程完全追不上前台写入速度。
   3. **缺少写入反压**：当 `imm` 堆积到 4 个、L0 堆积到 12 个时，前台依然全速写入，导致读放大（`twitter-c12` 中 20% 读请求需扫描 10+ 个 L0 SST）进一步恶化，拖累 P95/P99。
 

@@ -227,6 +227,15 @@ pub fn generate_sst_with_ts(
     builder.build(id, block_cache, path.as_ref()).unwrap()
 }
 
+impl LsmStorageInner {
+    /// Tests use this to assert that a flush actually took place.
+    pub(super) fn force_flush_next_imm_memtable(&self) -> Result<()> {
+        let flushed = self.try_flush_next_imm_memtable(&self.state_lock.lock())?;
+        assert!(flushed, "no immutable memtable to flush");
+        Ok(())
+    }
+}
+
 pub fn sync(storage: &LsmStorageInner) {
     storage
         .force_freeze_memtable(&storage.state_lock.lock())

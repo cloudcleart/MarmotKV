@@ -48,7 +48,7 @@
 
 ## MVCC 写锁等待与插桩影响
 
-[写入入口](../mini-lsm/src/db/write.rs)先通过操作门禁，再获取 `write_lock`。锁内按 `latest_commit_ts + 1` 分配批次时间戳，构造内部键，读取当前状态，调用 [MemTable::put_batch](../mini-lsm/src/db/mem_table.rs)，检查冻结，最后发布提交时间戳。即使每个线程写不同的键，这些步骤也会串行执行。
+[写入入口](../mini-lsm/src/db/write/direct.rs)先通过操作门禁，再获取 `write_lock`。锁内按 `latest_commit_ts + 1` 分配批次时间戳，构造内部键，读取当前状态，调用 [MemTable::put_batch](../mini-lsm/src/db/mem_table.rs)，检查冻结，最后发布提交时间戳。即使每个线程写不同的键，这些步骤也会串行执行。
 
 原始五轮对照使用当时的 `write-profile` 功能开关。现在探针已迁至[独立诊断工具](concurrent_write/profile.py)，仅在临时源码副本中应用[计时补丁](concurrent_write/profile.patch)。每次写入仍在[线程本地](concurrent_write/write_profile.rs)记录相同的 8 个时间点，调用返回、停止外层计时后再计算各段耗时。普通构建和基准均不含探针。下表每对数值为 **平均 / P99**。
 
