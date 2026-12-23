@@ -10,8 +10,14 @@ metrics = ("ops_per_sec", "avg_us", "p50_us", "p95_us", "p99_us", "allocations")
 workloads = set("ycsb-a ycsb-b ycsb-c ycsb-e ycsb-f twitter-c48 twitter-c52".split())
 micro = set("""memtable_1 memtable_4 mem_hit mem_miss l0_newest l0_oldest l0_overlap
 l0_miss level1 level2 snapshot_64 first_pass second_pass value_16 value_256 value_4096""".split())
+suffixes = [".mem", ".point"]
+# Historical Phase 0–2 runs have no block-cache benchmark.
+if any(runs.glob("*.cache")):
+    suffixes.append(".cache")
+    micro.update("single_1 hot_1 hot_4 hot_8 pressure_1 pressure_4 pressure_8".split())
 samples = defaultdict(list)
 checks = {}
+read_counts = {}
 raw = []
 points = []
 
@@ -45,7 +51,7 @@ for number in range(1, 6):
                 samples[name, version].append(row)
 
         seen = set()
-        for suffix in (".mem", ".point"):
+        for suffix in suffixes:
             for line in base.with_suffix(suffix).read_text().splitlines():
                 if not line.startswith(("readers=", "case=")):
                     continue
@@ -55,7 +61,10 @@ for number in range(1, 6):
                     raise ValueError(f"duplicate case: {base} {name}")
                 seen.add(name)
                 row["ops_per_sec"] = row["ops/s"]
-                point = dict(**tag, case=name, reads=row.get("reads", "300000"))
+                reads = row["reads"] if suffix != ".mem" else row.get("reads", "300000")
+                if int(reads) <= 0 or read_counts.setdefault(name, reads) != reads:
+                    raise ValueError(f"mismatched read count: {base} {name}")
+                point = dict(**tag, case=name, reads=reads)
                 point.update({key: row.get(key, "") for key in metrics})
                 points.append(point)
                 samples[name, version].append(point)

@@ -62,7 +62,7 @@ fn measure(db: &MiniLsm, name: &str, readers: usize, keys: u64) {
     }
     times.sort_unstable();
     println!(
-        "case={name}_{readers} ops/s={:.0} p50_us={:.3} p99_us={:.3} p999_us={:.3}",
+        "case={name}_{readers} reads={READS} ops/s={:.0} p50_us={:.3} p99_us={:.3} p999_us={:.3}",
         READS as f64 / elapsed.as_secs_f64(),
         times[READS / 2 - 1] as f64 / 1000.,
         times[READS * 99 / 100 - 1] as f64 / 1000.,

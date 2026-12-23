@@ -155,7 +155,7 @@ benchmark/
 | **前台写入反压（Write Stall）** | 无反压，immutable MemTable / L0 可无限堆积 | 支持反压（`max_write_buffer_size` + L0 限速） | 完整 L0 减速/阻塞与 MemTable 反压 | 重写场景（`ycsb-load`、`twitter-c12`）中 MarmotKV 前台吞吐偏高但后台积压严重，必须结合 `post_drain_seconds` 与排空后整体吞吐共同评估 |
 | **后台线程调度** | 硬编码 1 Flush + 1 Compaction 线程，50 ms 轮询 | `worker_threads = 2`（事件驱动） | `max_background_jobs = 2`（事件驱动） | MarmotKV 在 `twitter-c12` 等高写放大场景下后台压实速度显著落后 |
 | **Fjall 版本选择** | — | 固定 `2.11.2`（MSRV 1.76） | — | 本地工具链为 `rustc 1.89.0`，`fjall 3.x` 要求 `rustc >= 1.90.0` |
-| **点查事务路径** | `get()` 内部每次自动开启 `Transaction` 并构造 `LsmIterator` | 专用无事务单点查快路径 + `quick_cache` | 专用 C++ `DBImpl::GetImpl` 快路径 | 在 `ycsb-c` 等高频热点读中是 MarmotKV 最核心的架构差异 |
+| **点查路径** | 普通 `get()` 持有 Arc 状态快照，直接在压缩块内二分查找 | 专用无事务单点查快路径 + `quick_cache` | 专用 C++ `DBImpl::GetImpl` 快路径 | [点查吞吐与 P99 对照](point_lookup/README.md) |
 
 ---
 

@@ -28,6 +28,7 @@ for round in 1 2 3 4 5; do
             micro)
                 "$bin/memtable_read" > "$dest.mem"
                 "$bin/point_lookup" > "$dest.point"
+                "$bin/block_cache" > "$dest.cache"
                 ;;
             *) exit 2 ;;
         esac

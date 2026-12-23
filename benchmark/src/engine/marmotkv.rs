@@ -121,11 +121,11 @@ impl MarmotKvEngine {
                     "No foreground write stall/backpressure: burst writes can accumulate immutable memtables faster than the 1-flush-per-50ms background ticker.".to_string(),
                 );
                 notes.push(format!(
-                    "Block cache is entry-counted ({block_cache_blocks} decoded blocks ≈ {} MiB data payload plus Block Vec/Arc overhead).",
+                    "Block cache is entry-counted ({block_cache_blocks} decoded blocks ≈ {} MiB data payload plus offsets and shared ownership overhead).",
                     block_cache_size / (1024 * 1024)
                 ));
                 notes.push(
-                    "MVCC is always enabled (serializable=false -> Snapshot Isolation); every get() creates a Transaction and LsmIterator.".to_string(),
+                    "Standalone get() pins an MVCC snapshot and searches SST blocks directly. The benchmark adapter copies the returned bytes into a Vec.".to_string(),
                 );
 
                 let opts = LsmStorageOptions {

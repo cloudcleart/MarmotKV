@@ -155,7 +155,7 @@ All non-alignable engine differences are verified from source and logged in `eng
 | **Write Backpressure (Stall)** | None (unbounded immutable MemTable / L0 backlog) | Backpressure (`max_write_buffer_size` + L0 throttle) | Full L0 slowdown/stop & write-buffer stall | Write-heavy suites (`ycsb-load`, `twitter-c12`) must be evaluated together with `post_drain_seconds` and drained overall OPS |
 | **Background Scheduling** | Hardcoded 1 Flush + 1 Compaction thread, 50 ms ticker | `worker_threads = 2` (event-driven) | `max_background_jobs = 2` (event-driven) | MarmotKV falls behind under sustained large-value write amplification (`twitter-c12`) |
 | **Fjall Version** | — | Pinned `2.11.2` (MSRV 1.76) | — | Local toolchain is `rustc 1.89.0`; `fjall 3.x` requires `rustc >= 1.90.0` |
-| **Point-Lookup Path** | `get()` opens a `Transaction` and builds an `LsmIterator` | Dedicated non-transactional point-read fast path + `quick_cache` | Dedicated C++ `DBImpl::GetImpl` fast path | Primary architectural gap in hotspot read workloads (`ycsb-c`, `ycsb-f`) |
+| **Point-Lookup Path** | Standalone `get()` pins an Arc snapshot and searches compressed SST blocks directly | Dedicated non-transactional point-read fast path + `quick_cache` | Dedicated C++ `DBImpl::GetImpl` fast path | [Point-read throughput and P99](point_lookup/README.md) |
 
 ---
 
