@@ -55,9 +55,10 @@ fn key_within(user_key: &[u8], table_begin: KeySlice, table_end: KeySlice) -> bo
 
 impl LsmStorageInner {
     /// Get a key from the storage.
-    pub fn get(self: &Arc<Self>, key: &[u8]) -> Result<Option<Bytes>> {
-        let txn = self.mvcc().new_txn(self.clone(), self.options.serializable);
-        txn.get(key)
+    pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        // A standalone read never commits, so even serializable mode needs no read set.
+        let guard = self.mvcc().read_guard();
+        self.get_with_ts(key, guard.read_ts())
     }
 
     pub(crate) fn get_with_ts(&self, key: &[u8], read_ts: u64) -> Result<Option<Bytes>> {

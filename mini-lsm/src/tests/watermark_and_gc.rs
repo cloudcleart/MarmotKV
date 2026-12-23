@@ -195,3 +195,55 @@ fn test_compaction_gc_respects_watermark() {
         ],
     );
 }
+
+#[test]
+fn point_read_pins_snapshot_before_storage_lookup() {
+    let dir = tempdir().unwrap();
+    let options = LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
+    let db = MiniLsm::open(&dir, options).unwrap();
+    db.put(b"k", b"old").unwrap();
+    db.force_flush().unwrap();
+
+    // Interleave a commit and GC between reader registration and taking the state snapshot.
+    let mvcc = db.inner.mvcc();
+    let guard = mvcc.read_guard();
+    let txn = db.new_txn().unwrap();
+    assert_eq!(txn.read_ts, guard.read_ts());
+    db.put(b"k", b"new").unwrap();
+    drop(txn);
+    assert_eq!(mvcc.watermark(), guard.read_ts());
+    db.force_flush().unwrap();
+    db.force_full_compaction().unwrap();
+    assert_eq!(
+        db.inner.get_with_ts(b"k", guard.read_ts()).unwrap(),
+        Some(Bytes::from_static(b"old"))
+    );
+    assert_eq!(db.get(b"k").unwrap(), Some(Bytes::from_static(b"new")));
+    drop(guard);
+    assert_eq!(mvcc.ts.lock().1.watermark(), None);
+}
+
+#[test]
+fn standalone_reads_release_readers_on_all_exits() {
+    for serializable in [false, true] {
+        let dir = tempdir().unwrap();
+        let mut options =
+            LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
+        options.serializable = serializable;
+        let db = MiniLsm::open(&dir, options).unwrap();
+        let mvcc = db.inner.mvcc();
+        db.put(b"k", b"v").unwrap();
+        let txn = db.new_txn().unwrap();
+        assert_eq!(db.get(b"k").unwrap(), Some(Bytes::from_static(b"v")));
+        assert_eq!(db.get(b"missing").unwrap(), None);
+        db.delete(b"k").unwrap();
+        assert_eq!(db.get(b"k").unwrap(), None);
+        assert_eq!(txn.get(b"k").unwrap(), Some(Bytes::from_static(b"v")));
+        assert_eq!(mvcc.watermark(), txn.read_ts);
+        drop(txn);
+        assert_eq!(mvcc.ts.lock().1.watermark(), None);
+        db.close().unwrap();
+        assert!(db.get(b"k").is_err());
+        assert_eq!(mvcc.ts.lock().1.watermark(), None);
+    }
+}

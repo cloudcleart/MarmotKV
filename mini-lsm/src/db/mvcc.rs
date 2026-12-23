@@ -41,6 +41,24 @@ pub(crate) struct LsmMvccInner {
     pub(crate) committed_txns: Arc<Mutex<BTreeMap<u64, CommittedTxnData>>>,
 }
 
+/// Pins a single point read until it finishes, including on I/O errors.
+pub(crate) struct ReadGuard<'a> {
+    mvcc: &'a LsmMvccInner,
+    read_ts: u64,
+}
+
+impl ReadGuard<'_> {
+    pub(crate) fn read_ts(&self) -> u64 {
+        self.read_ts
+    }
+}
+
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) {
+        self.mvcc.unregister_reader(self.read_ts);
+    }
+}
+
 impl LsmMvccInner {
     pub fn new(initial_ts: u64) -> Self {
         Self {
@@ -66,13 +84,28 @@ impl LsmMvccInner {
         ts.1.watermark().unwrap_or(ts.0)
     }
 
-    pub fn new_txn(&self, inner: Arc<LsmStorageInner>, serializable: bool) -> Arc<Transaction> {
+    fn register_reader(&self) -> u64 {
+        // GC must not advance the watermark between sampling and pinning the published ts.
         let mut ts = self.ts.lock();
         let read_ts = ts.0;
         ts.1.add_reader(read_ts);
+        read_ts
+    }
 
+    fn unregister_reader(&self, read_ts: u64) {
+        self.ts.lock().1.remove_reader(read_ts);
+    }
+
+    pub(crate) fn read_guard(&self) -> ReadGuard<'_> {
+        ReadGuard {
+            mvcc: self,
+            read_ts: self.register_reader(),
+        }
+    }
+
+    pub fn new_txn(&self, inner: Arc<LsmStorageInner>, serializable: bool) -> Arc<Transaction> {
         Arc::new(Transaction {
-            read_ts,
+            read_ts: self.register_reader(),
             inner,
             local_storage: OnceLock::new(),
             committed: AtomicBool::new(false),
