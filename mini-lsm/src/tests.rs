@@ -11,6 +11,7 @@ mod iterator_basics;
 mod lifecycle;
 mod memtable_storage;
 mod mvcc_read_path;
+mod point_lookup;
 mod read_path;
 mod serializable_transactions;
 mod simple_leveled_compaction;

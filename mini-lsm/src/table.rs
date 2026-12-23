@@ -29,7 +29,7 @@ pub(crate) use concat_iterator::SstConcatIterator;
 pub use iterator::SsTableIterator;
 
 use crate::internal_key::{KeyBytes, KeySlice};
-use crate::table::block::Block;
+use crate::table::block::{Block, BlockIterator};
 
 use self::bloom::Bloom;
 
@@ -272,6 +272,30 @@ impl SsTable {
         } else {
             self.read_block(block_idx)
         }
+    }
+
+    /// Seek directly to the newest version visible at the target timestamp.
+    pub(crate) fn lookup(&self, target: KeySlice, hash: u32) -> Result<Option<BlockIterator>> {
+        if self.first_key.key_ref() > target.key_ref()
+            || self.last_key.as_key_slice() < target
+            || self
+                .bloom
+                .as_ref()
+                .is_some_and(|bloom| !bloom.may_contain(hash))
+        {
+            return Ok(None);
+        }
+
+        // The first block ending at or after target contains the lower bound,
+        // even if the key's newer versions fill several preceding blocks.
+        let index = self
+            .block_meta
+            .partition_point(|meta| meta.last_key.as_key_slice() < target);
+        if self.block_meta[index].first_key.key_ref() > target.key_ref() {
+            return Ok(None);
+        }
+        let hit = BlockIterator::create_and_seek_to_key(self.read_block(index)?, target);
+        Ok((hit.is_valid() && hit.key().key_ref() == target.key_ref()).then_some(hit))
     }
 
     /// Find the block that may contain `key`.

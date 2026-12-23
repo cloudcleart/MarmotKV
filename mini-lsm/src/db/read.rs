@@ -20,7 +20,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use bytes::Bytes;
 
-use super::engine::LsmStorageInner;
+use super::compaction::CompactionOptions;
+use super::engine::{LsmStorageInner, LsmStorageState};
 use super::lsm_iterator::{FusedIterator, LsmIterator};
 use super::mem_table::{map_bound, map_key_bound_plus_ts};
 use super::mvcc::txn::TxnIterator;
@@ -28,7 +29,7 @@ use crate::internal_key::{KeySlice, TS_RANGE_BEGIN};
 use crate::iterators::{
     StorageIterator, merge_iterator::MergeIterator, two_merge_iterator::TwoMergeIterator,
 };
-use crate::table::{SsTable, SsTableIterator, SstConcatIterator};
+use crate::table::{SsTableIterator, SstConcatIterator, block::BlockIterator};
 
 fn range_overlap(
     user_begin: Bound<&[u8]>,
@@ -49,8 +50,50 @@ fn range_overlap(
     true
 }
 
-fn key_within(user_key: &[u8], table_begin: KeySlice, table_end: KeySlice) -> bool {
-    table_begin.key_ref() <= user_key && user_key <= table_end.key_ref()
+impl LsmStorageState {
+    // Keep the winning block alive and copy only the final value. A positioned
+    // iterator with an empty value is a visible tombstone, not a miss.
+    fn lookup_ssts(&self, target: KeySlice, tiered: bool) -> Result<Option<BlockIterator>> {
+        let hash = farmhash::fingerprint32(target.key_ref());
+        // Flush publishes the oldest immutable first and prepends it to L0.
+        // Compaction consumes all L0 files in its snapshot, leaving newer flushes.
+        for id in &self.l0_sstables {
+            if let Some(hit) = self.sstables[id].lookup(target, hash)? {
+                return Ok(Some(hit));
+            }
+        }
+
+        let mut best: Option<BlockIterator> = None;
+        for (_, ids) in &self.levels {
+            // A sorted run is disjoint in internal key order. Adjacent files
+            // may share a user key, so include the snapshot timestamp here.
+            let index =
+                ids.partition_point(|id| self.sstables[id].last_key().as_key_slice() < target);
+            let Some(id) = ids.get(index) else { continue };
+            let table = &self.sstables[id];
+            if best
+                .as_ref()
+                .is_some_and(|hit| table.max_ts() <= hit.key().ts())
+            {
+                continue;
+            }
+            let Some(hit) = table.lookup(target, hash)? else {
+                continue;
+            };
+            // Tiers preserve flush age. Dynamic leveled compaction may skip
+            // levels, so compare visible versions across levels, including deletes.
+            if tiered || hit.key().ts() == target.ts() {
+                return Ok(Some(hit));
+            }
+            if best
+                .as_ref()
+                .is_none_or(|prev| hit.key().ts() > prev.key().ts())
+            {
+                best = Some(hit);
+            }
+        }
+        Ok(best)
+    }
 }
 
 impl LsmStorageInner {
@@ -80,68 +123,18 @@ impl LsmStorageInner {
             }
         }
 
-        // Point lookup only needs SSTs whose key range and bloom filter may
-        // contain the target key.
-        let keep_table = |table: &SsTable| {
-            key_within(
-                key,
-                table.first_key().as_key_slice(),
-                table.last_key().as_key_slice(),
-            ) && table
-                .bloom
-                .as_ref()
-                .is_none_or(|bloom| bloom.may_contain(farmhash::fingerprint32(key)))
-        };
-
-        let mut l0_iters = Vec::with_capacity(snapshot.l0_sstables.len());
-        for table_id in &snapshot.l0_sstables {
-            let table = snapshot.sstables[table_id].clone();
-            if keep_table(&table) {
-                l0_iters.push(Box::new(SsTableIterator::create_and_seek_to_key(
-                    table,
-                    KeySlice::from_slice(key, TS_RANGE_BEGIN),
-                )?));
-            }
-        }
-
-        // Each lower level is a sorted run, so read it with concat instead of
-        // opening every SST as an independent merge input.
-        let mut level_iters = Vec::with_capacity(snapshot.levels.len());
-        for (_, level_sst_ids) in &snapshot.levels {
-            let mut level_ssts = Vec::with_capacity(level_sst_ids.len());
-            for table_id in level_sst_ids {
-                let table = snapshot.sstables[table_id].clone();
-                if keep_table(&table) {
-                    level_ssts.push(table);
-                }
-            }
-            if !level_ssts.is_empty() {
-                level_iters.push(Box::new(SstConcatIterator::create_and_seek_to_key(
-                    level_ssts,
-                    KeySlice::from_slice(key, TS_RANGE_BEGIN),
-                )?));
-            }
-        }
-
-        if l0_iters.is_empty() && level_iters.is_empty() {
+        if snapshot.sstables.is_empty() {
             return Ok(None);
         }
-
-        let iter = LsmIterator::new(
-            TwoMergeIterator::create(
-                TwoMergeIterator::create(
-                    MergeIterator::create(Vec::new()),
-                    MergeIterator::create(l0_iters),
-                )?,
-                MergeIterator::create(level_iters),
-            )?,
-            Bound::Unbounded,
-            read_ts,
-        )?;
-        if iter.is_valid() && iter.key() == key {
-            return Ok(Some(Bytes::copy_from_slice(iter.value())));
-        }
-        Ok(None)
+        let target = KeySlice::from_slice(key, read_ts);
+        let tiered = matches!(
+            self.options.compaction_options,
+            CompactionOptions::Tiered(_)
+        );
+        Ok(snapshot
+            .lookup_ssts(target, tiered)?
+            .filter(|hit| !hit.value().is_empty())
+            .map(|hit| Bytes::copy_from_slice(hit.value())))
     }
 
     /// Create an iterator over a range of keys.
