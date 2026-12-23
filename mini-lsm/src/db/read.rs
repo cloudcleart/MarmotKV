@@ -29,7 +29,7 @@ use crate::internal_key::{KeySlice, TS_RANGE_BEGIN};
 use crate::iterators::{
     StorageIterator, merge_iterator::MergeIterator, two_merge_iterator::TwoMergeIterator,
 };
-use crate::table::{SsTableIterator, SstConcatIterator, block::BlockIterator};
+use crate::table::{SsTableIterator, SstConcatIterator, block::BlockHit};
 
 fn range_overlap(
     user_begin: Bound<&[u8]>,
@@ -51,9 +51,8 @@ fn range_overlap(
 }
 
 impl LsmStorageState {
-    // Keep the winning block alive and materialize only the final value. A positioned
-    // iterator with an empty value is a visible tombstone, not a miss.
-    fn lookup_ssts(&self, target: KeySlice, tiered: bool) -> Result<Option<BlockIterator>> {
+    // Keep tombstones in the version comparison until the winner is known.
+    fn lookup_ssts(&self, target: KeySlice, tiered: bool) -> Result<Option<BlockHit>> {
         let hash = farmhash::fingerprint32(target.key_ref());
         // Flush publishes the oldest immutable first and prepends it to L0.
         // Compaction consumes all L0 files in its snapshot, leaving newer flushes.
@@ -63,7 +62,7 @@ impl LsmStorageState {
             }
         }
 
-        let mut best: Option<BlockIterator> = None;
+        let mut best: Option<BlockHit> = None;
         for (_, ids) in &self.levels {
             // A sorted run is disjoint in internal key order. Adjacent files
             // may share a user key, so include the snapshot timestamp here.
@@ -71,10 +70,7 @@ impl LsmStorageState {
                 ids.partition_point(|id| self.sstables[id].last_key().as_key_slice() < target);
             let Some(id) = ids.get(index) else { continue };
             let table = &self.sstables[id];
-            if best
-                .as_ref()
-                .is_some_and(|hit| table.max_ts() <= hit.key().ts())
-            {
+            if best.as_ref().is_some_and(|hit| table.max_ts() <= hit.ts) {
                 continue;
             }
             let Some(hit) = table.lookup(target, hash)? else {
@@ -82,13 +78,10 @@ impl LsmStorageState {
             };
             // Tiers preserve flush age. Dynamic leveled compaction may skip
             // levels, so compare visible versions across levels, including deletes.
-            if tiered || hit.key().ts() == target.ts() {
+            if tiered || hit.ts == target.ts() {
                 return Ok(Some(hit));
             }
-            if best
-                .as_ref()
-                .is_none_or(|prev| hit.key().ts() > prev.key().ts())
-            {
+            if best.as_ref().is_none_or(|prev| hit.ts > prev.ts) {
                 best = Some(hit);
             }
         }
@@ -126,8 +119,7 @@ impl PointSnapshot {
         let target = KeySlice::from_slice(key, read_ts);
         Ok(snapshot
             .lookup_ssts(target, self.tiered)?
-            .filter(|hit| !hit.value().is_empty())
-            .map(|hit| hit.value_bytes()))
+            .and_then(BlockHit::into_value))
     }
 }
 

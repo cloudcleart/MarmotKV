@@ -170,9 +170,66 @@ fn value_sharing_accounts_for_offsets_and_checksum() {
         let mut builder = BlockBuilder::new(4096);
         assert!(builder.add(KeySlice::from_slice(b"ab", 1), &vec![42; len]));
         let encoded = builder.build().encode();
-        let iter = BlockIterator::create_and_seek_to_first(Arc::new(Block::decode(encoded)));
-        let value = iter.value_bytes();
-        assert_eq!(value.as_ref(), iter.value());
-        assert_eq!(value.as_ptr() == iter.value().as_ptr(), len >= 8);
+        let block = Arc::new(Block::decode(encoded));
+        let value = block
+            .clone()
+            .lookup(b"ab", KeySlice::from_slice(b"ab", 1))
+            .unwrap()
+            .into_value()
+            .unwrap();
+        assert_eq!(value.as_ref(), &vec![42; len]);
+        assert_eq!(
+            block.data.as_ptr_range().contains(&value.as_ptr()),
+            len >= 8
+        );
+    }
+}
+
+#[test]
+fn point_lookup_matches_iterator_on_compressed_binary_keys_and_versions() {
+    // Include proper prefixes, embedded zeroes and high bytes. Vary the
+    // compression base by starting a new block every eleven stored keys.
+    fn generate_keys(prefix: &mut Vec<u8>, keys: &mut Vec<Vec<u8>>) {
+        keys.push(prefix.clone());
+        if prefix.len() < 4 {
+            for byte in [0, 0x80, 0xff] {
+                prefix.push(byte);
+                generate_keys(prefix, keys);
+                prefix.pop();
+            }
+        }
+    }
+    let mut keys = Vec::new();
+    generate_keys(&mut Vec::new(), &mut keys);
+    let stored: Vec<_> = keys.iter().skip(1).step_by(2).collect();
+    for group in stored.chunks(11) {
+        let mut builder = BlockBuilder::new(4096);
+        for (i, key) in group.iter().enumerate() {
+            for ts in [u64::MAX, 17, 9, 1] {
+                let value = [i as u8, ts as u8];
+                assert!(builder.add(
+                    KeySlice::from_slice(key, ts),
+                    if ts == 9 { &[] } else { &value },
+                ));
+            }
+        }
+        let block = Arc::new(Block::decode(builder.build().encode()));
+        for key in &keys {
+            for ts in [0, 1, 8, 9, 10, 16, 17, 18, u64::MAX - 1, u64::MAX] {
+                let target = KeySlice::from_slice(key, ts);
+                let iter = BlockIterator::create_and_seek_to_key(block.clone(), target);
+                let expected = (iter.is_valid() && iter.key().key_ref() == key).then(|| {
+                    (
+                        iter.key().ts(),
+                        (!iter.value().is_empty()).then(|| Bytes::copy_from_slice(iter.value())),
+                    )
+                });
+                let got = block
+                    .clone()
+                    .lookup(group[0], target)
+                    .map(|hit| (hit.ts, hit.into_value()));
+                assert_eq!(got, expected, "base={:?}, key={key:?}, ts={ts}", group[0]);
+            }
+        }
     }
 }

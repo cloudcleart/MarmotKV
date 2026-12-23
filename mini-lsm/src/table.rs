@@ -29,7 +29,7 @@ pub(crate) use concat_iterator::SstConcatIterator;
 pub use iterator::SsTableIterator;
 
 use crate::internal_key::{KeyBytes, KeySlice};
-use crate::table::block::{Block, BlockIterator};
+use crate::table::block::{Block, BlockHit};
 
 use self::bloom::Bloom;
 
@@ -283,7 +283,7 @@ impl SsTable {
     }
 
     /// Seek directly to the newest version visible at the target timestamp.
-    pub(crate) fn lookup(&self, target: KeySlice, hash: u32) -> Result<Option<BlockIterator>> {
+    pub(crate) fn lookup(&self, target: KeySlice, hash: u32) -> Result<Option<BlockHit>> {
         if self.first_key.key_ref() > target.key_ref()
             || self.last_key.as_key_slice() < target
             || self
@@ -299,12 +299,12 @@ impl SsTable {
         let index = self
             .block_meta
             .partition_point(|meta| meta.last_key.as_key_slice() < target);
-        if self.block_meta[index].first_key.key_ref() > target.key_ref() {
+        let first_key = self.block_meta[index].first_key.key_ref();
+        if first_key > target.key_ref() {
             return Ok(None);
         }
         // Different snapshots can share a block, but must seek independently.
-        let hit = BlockIterator::create_and_seek_to_key(self.read_block_cached(index)?, target);
-        Ok((hit.is_valid() && hit.key().key_ref() == target.key_ref()).then_some(hit))
+        Ok(self.read_block_cached(index)?.lookup(first_key, target))
     }
 
     /// Find the block that may contain `key`.

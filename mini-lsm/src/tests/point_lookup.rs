@@ -153,10 +153,7 @@ fn block_boundary_and_false_positive_without_bloom() {
         let hit = table
             .lookup(KeySlice::from_slice(b"prefix-k", ts), 0)
             .unwrap();
-        assert_eq!(
-            hit.map(|it| it.key().ts()),
-            (ts >= 10).then_some(ts / 10 * 10)
-        );
+        assert_eq!(hit.map(|hit| hit.ts), (ts >= 10).then_some(ts / 10 * 10));
     }
     let mut table = generate_sst_with_ts(
         2,

@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use bytes::{Buf, Bytes};
+use bytes::Buf;
 
 use crate::internal_key::{KeySlice, KeyVec};
 
@@ -82,21 +82,6 @@ impl BlockIterator {
     pub fn value(&self) -> &[u8] {
         debug_assert!(self.is_valid(), "invalid iterator");
         &self.block.data[self.value_range.0..self.value_range.1]
-    }
-
-    /// A returned slice can outlive cache eviction. Copy small values so
-    /// retaining one result cannot pin more than 4x its size in SST bytes.
-    pub(crate) fn value_bytes(&self) -> Bytes {
-        const MAX_RETAINED_RATIO: usize = 4;
-        let value = self.value();
-        let stored_len = self.block.encoded_len() + size_of::<u32>(); // includes CRC
-        if value.len() * MAX_RETAINED_RATIO < stored_len {
-            Bytes::copy_from_slice(value)
-        } else {
-            self.block
-                .data
-                .slice(self.value_range.0..self.value_range.1)
-        }
     }
 
     /// Returns true if the iterator is valid.
