@@ -339,3 +339,38 @@ fn snapshots_survive_block_cache_pressure() {
     assert_eq!(retained.as_ref(), &[0; 96]);
     db.close().unwrap();
 }
+
+#[test]
+fn point_values_share_large_ranges_but_release_small_ones() {
+    let dir = tempdir().unwrap();
+    let mut opts = LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
+    opts.block_size = 4096;
+    let db = MiniLsm::open(&dir, opts).unwrap();
+    db.put(b"prefix-a", b"tiny").unwrap();
+    db.put(b"prefix-b", &[42; 2048]).unwrap();
+    db.put(b"prefix-c", b"trailer").unwrap();
+    db.flush_all().unwrap();
+
+    let id = db.inner.state.read().l0_sstables[0];
+    let large = db.get(b"prefix-b").unwrap().unwrap();
+    let small = db.get(b"prefix-a").unwrap().unwrap();
+    let block = db.inner.block_cache.get(&(id, 0)).unwrap();
+    let range = block.data.as_ptr_range();
+    assert!(range.contains(&large.as_ptr()));
+    assert!(!range.contains(&small.as_ptr()));
+    let txn = db.new_txn().unwrap();
+    db.delete(b"prefix-b").unwrap();
+    assert_eq!(db.get(b"prefix-b").unwrap(), None);
+    assert_eq!(
+        txn.get(b"prefix-b").unwrap().unwrap().as_ptr(),
+        large.as_ptr()
+    );
+    drop(txn);
+    drop(block);
+    db.flush_all().unwrap();
+    db.force_full_compaction().unwrap();
+    db.close().unwrap();
+    drop(db);
+    assert_eq!(large.as_ref(), &[42; 2048]);
+    assert_eq!(small.as_ref(), b"tiny");
+}

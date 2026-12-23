@@ -188,7 +188,7 @@ fn values(size: usize) -> Result<()> {
             })?;
         }
     }
-    measure(&format!("value_{size}"), 10000, Some(&value), |_| {
+    measure(&format!("value_{size}"), 200_000, Some(&value), |_| {
         db.get(&512u32.to_be_bytes())
     })?;
     db.close()

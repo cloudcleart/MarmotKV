@@ -23,16 +23,21 @@ pub(crate) const SIZEOF_U16: usize = std::mem::size_of::<u16>();
 
 /// A block is the smallest unit of read and caching in LSM tree. It is a collection of sorted key-value pairs.
 pub struct Block {
-    pub(crate) data: Vec<u8>,
+    pub(crate) data: Bytes,
     pub(crate) offsets: Vec<u16>,
 }
 
 impl Block {
+    fn encoded_len(&self) -> usize {
+        self.data.len() + (self.offsets.len() + 1) * SIZEOF_U16
+    }
+
     /// Encode the internal data to the data layout illustrated in the course
     /// Note: You may want to recheck if any of the expected field is missing from your output
     pub fn encode(&self) -> Bytes {
         // On-disk layout: entries | entry offsets | number of entries.
-        let mut buf = self.data.clone();
+        let mut buf = Vec::with_capacity(self.encoded_len());
+        buf.extend_from_slice(&self.data);
         for offset in &self.offsets {
             buf.put_u16(*offset);
         }
@@ -41,7 +46,7 @@ impl Block {
     }
 
     /// Decode from the data layout, transform the input `data` to a single `Block`
-    pub fn decode(data: &[u8]) -> Self {
+    pub fn decode(mut data: Bytes) -> Self {
         // The trailing entry count determines where the offset table starts.
         let num_entries = (&data[data.len() - SIZEOF_U16..]).get_u16() as usize;
         let data_end = data.len() - SIZEOF_U16 - num_entries * SIZEOF_U16;
@@ -52,9 +57,8 @@ impl Block {
             .map(|mut offset| offset.get_u16())
             .collect();
 
-        Self {
-            data: data[..data_end].to_vec(),
-            offsets,
-        }
+        // Keep the verified read buffer, exposing only the entry region.
+        data.truncate(data_end);
+        Self { data, offsets }
     }
 }

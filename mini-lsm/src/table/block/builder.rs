@@ -98,7 +98,7 @@ impl BlockBuilder {
     pub fn build(self) -> Block {
         assert!(!self.is_empty(), "block should not be empty");
         Block {
-            data: self.data,
+            data: self.data.into(),
             offsets: self.offsets,
         }
     }

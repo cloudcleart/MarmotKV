@@ -51,7 +51,7 @@ fn range_overlap(
 }
 
 impl LsmStorageState {
-    // Keep the winning block alive and copy only the final value. A positioned
+    // Keep the winning block alive and materialize only the final value. A positioned
     // iterator with an empty value is a visible tombstone, not a miss.
     fn lookup_ssts(&self, target: KeySlice, tiered: bool) -> Result<Option<BlockIterator>> {
         let hash = farmhash::fingerprint32(target.key_ref());
@@ -127,7 +127,7 @@ impl PointSnapshot {
         Ok(snapshot
             .lookup_ssts(target, self.tiered)?
             .filter(|hit| !hit.value().is_empty())
-            .map(|hit| Bytes::copy_from_slice(hit.value())))
+            .map(|hit| hit.value_bytes()))
     }
 }
 

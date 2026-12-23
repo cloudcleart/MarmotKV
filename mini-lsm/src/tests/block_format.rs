@@ -93,7 +93,9 @@ fn test_block_encode() {
 fn test_block_decode() {
     let block = generate_block();
     let encoded = block.encode();
-    let decoded_block = Block::decode(&encoded);
+    let base = encoded.as_ptr();
+    let decoded_block = Block::decode(encoded);
+    assert_eq!(decoded_block.data.as_ptr(), base);
     assert_eq!(block.offsets, decoded_block.offsets);
     assert_eq!(block.data, decoded_block.data);
 }
@@ -157,5 +159,20 @@ fn test_block_seek_key() {
             ));
         }
         iter.seek_to_key(KeySlice::for_testing_from_slice_no_ts(b"k"));
+    }
+}
+
+#[test]
+fn value_sharing_accounts_for_offsets_and_checksum() {
+    // A two-byte key adds 24 bytes including the entry header, offset,
+    // entry count and CRC. Eight value bytes occupy exactly 1/4 of the block.
+    for len in [7, 8, 9] {
+        let mut builder = BlockBuilder::new(4096);
+        assert!(builder.add(KeySlice::from_slice(b"ab", 1), &vec![42; len]));
+        let encoded = builder.build().encode();
+        let iter = BlockIterator::create_and_seek_to_first(Arc::new(Block::decode(encoded)));
+        let value = iter.value_bytes();
+        assert_eq!(value.as_ref(), iter.value());
+        assert_eq!(value.as_ptr() == iter.value().as_ptr(), len >= 8);
     }
 }

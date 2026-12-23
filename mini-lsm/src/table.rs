@@ -253,7 +253,7 @@ impl SsTable {
             offset_end >= offset + 4,
             "block data is too short to contain checksum"
         );
-        let block_data_with_checksum = self
+        let mut block_data_with_checksum = self
             .file
             .read(offset as u64, (offset_end - offset) as u64)?;
         let block_len = block_data_with_checksum.len() - 4;
@@ -262,7 +262,8 @@ impl SsTable {
         if checksum != crc32fast::hash(block_data) {
             bail!("block checksum mismatched");
         }
-        Ok(Arc::new(Block::decode(block_data)))
+        block_data_with_checksum.truncate(block_len);
+        Ok(Arc::new(Block::decode(block_data_with_checksum.into())))
     }
 
     /// Share only verified, immutable blocks. Concurrent misses for the same
