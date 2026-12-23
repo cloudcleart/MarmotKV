@@ -10,6 +10,8 @@ default = ["cli"]
 group-commit = []
 # Concurrent MemTable installation with ordered publication.
 parallel-write = []
+# Use quick_cache for decoded SST blocks instead of Moka.
+quick-cache = ["dep:quick_cache"]
 cli = ["dep:clap", "dep:nom", "dep:rand", "dep:rustyline"]
 
 [[bin]]
@@ -28,6 +30,7 @@ mini-skiplist = { path = "../mini-skiplist" }
 parking_lot = "0.12"
 ouroboros = "0.18"
 moka = { version = "0.12", features = ["sync"] }
+quick_cache = { version = "0.6", optional = true, default-features = false, features = ["parking_lot"] }
 crossbeam-channel = "0.5"
 serde_json = { version = "1" }
 serde = { version = "1", features = ["derive"] }
@@ -51,4 +54,8 @@ harness = false
 
 [[bench]]
 name = "point_lookup"
+harness = false
+
+[[bench]]
+name = "block_cache"
 harness = false

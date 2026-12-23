@@ -32,6 +32,13 @@ pub use crate::iterators::StorageIterator;
 /// Items in this module are not part of Mini-LSM's stable public API.
 #[doc(hidden)]
 pub mod internal {
+    /// Report the actual backend even when Cargo unifies features across crates.
+    pub const BLOCK_CACHE_BACKEND: &str = if cfg!(feature = "quick-cache") {
+        "quick_cache"
+    } else {
+        "moka"
+    };
+
     pub use crate::db::compaction::{
         LeveledCompactionController, SimpleLeveledCompactionController, TieredCompactionController,
     };

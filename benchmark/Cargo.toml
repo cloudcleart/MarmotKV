@@ -7,6 +7,7 @@ publish = false
 [features]
 default = ["marmotkv", "fjall", "rocksdb"]
 marmotkv = ["dep:mini-lsm"]
+quick-cache = ["marmotkv", "mini-lsm/quick-cache"]
 fjall = ["dep:fjall"]
 rocksdb = ["dep:rocksdb"]
 

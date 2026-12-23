@@ -863,6 +863,7 @@ dependencies = [
  "nom 8.0.0",
  "ouroboros",
  "parking_lot",
+ "quick_cache",
  "rand",
  "rustyline",
  "serde",
@@ -1109,6 +1110,7 @@ checksum = "b9c6658afe513a3b484e3abfdaa0d03ef3c0bbf017542c178dd55f94eb3051f9"
 dependencies = [
  "equivalent",
  "hashbrown 0.16.1",
+ "parking_lot",
 ]
 
 [[package]]

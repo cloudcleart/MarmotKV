@@ -22,7 +22,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, bail, ensure};
 pub use builder::SsTableBuilder;
 use bytes::{Buf, BufMut};
 pub(crate) use concat_iterator::SstConcatIterator;
@@ -33,7 +33,10 @@ use crate::table::block::{Block, BlockIterator};
 
 use self::bloom::Bloom;
 
+#[cfg(not(feature = "quick-cache"))]
 pub type BlockCache = moka::sync::Cache<(usize, usize), Arc<Block>>;
+#[cfg(feature = "quick-cache")]
+pub type BlockCache = quick_cache::sync::Cache<(usize, usize), Arc<Block>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockMeta {
@@ -262,16 +265,20 @@ impl SsTable {
         Ok(Arc::new(Block::decode(block_data)))
     }
 
-    /// Read a block from disk, with block cache. (Day 4)
+    /// Share only verified, immutable blocks. Concurrent misses for the same
+    /// block share one read, and a failed read leaves the key retryable.
     pub fn read_block_cached(&self, block_idx: usize) -> Result<Arc<Block>> {
-        if let Some(ref block_cache) = self.block_cache {
-            let block = block_cache
-                .try_get_with((self.id, block_idx), || self.read_block(block_idx))
-                .map_err(|err| anyhow!("{}", err))?;
-            Ok(block)
-        } else {
-            self.read_block(block_idx)
-        }
+        let Some(cache) = &self.block_cache else {
+            return self.read_block(block_idx);
+        };
+        let key = (self.id, block_idx);
+        let load = || self.read_block(block_idx);
+        #[cfg(feature = "quick-cache")]
+        return cache.get_or_insert_with(&key, load);
+        #[cfg(not(feature = "quick-cache"))]
+        cache.try_get_with(key, load).map_err(|err| {
+            Arc::try_unwrap(err).unwrap_or_else(|shared| anyhow::anyhow!("{shared:#}"))
+        })
     }
 
     /// Seek directly to the newest version visible at the target timestamp.
@@ -294,7 +301,8 @@ impl SsTable {
         if self.block_meta[index].first_key.key_ref() > target.key_ref() {
             return Ok(None);
         }
-        let hit = BlockIterator::create_and_seek_to_key(self.read_block(index)?, target);
+        // Different snapshots can share a block, but must seek independently.
+        let hit = BlockIterator::create_and_seek_to_key(self.read_block_cached(index)?, target);
         Ok((hit.is_valid() && hit.key().key_ref() == target.key_ref()).then_some(hit))
     }
 

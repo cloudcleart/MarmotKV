@@ -19,6 +19,7 @@ use crate::{
     db::compaction::CompactionOptions,
     db::engine::{LsmStorageOptions, MiniLsm, WriteBatchRecord},
     db::mvcc::watermark::Watermark,
+    internal_key::KeySlice,
 };
 
 use super::harness::{check_iter_result_by_key, construct_merge_iterator_over_storage};
@@ -197,34 +198,76 @@ fn test_compaction_gc_respects_watermark() {
 }
 
 #[test]
-fn point_read_pins_snapshot_before_storage_lookup() {
+fn standalone_get_ignores_installed_but_unpublished_versions() {
     let dir = tempdir().unwrap();
     let options = LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
     let db = MiniLsm::open(&dir, options).unwrap();
     db.put(b"k", b"old").unwrap();
-    db.force_flush().unwrap();
-
-    // Interleave a commit and GC between reader registration and taking the state snapshot.
     let mvcc = db.inner.mvcc();
-    let guard = mvcc.read_guard();
-    let txn = db.new_txn().unwrap();
-    assert_eq!(txn.read_ts, guard.read_ts());
-    db.put(b"k", b"new").unwrap();
-    drop(txn);
-    assert_eq!(mvcc.watermark(), guard.read_ts());
-    db.force_flush().unwrap();
-    db.force_full_compaction().unwrap();
-    assert_eq!(
-        db.inner.get_with_ts(b"k", guard.read_ts()).unwrap(),
-        Some(Bytes::from_static(b"old"))
-    );
-    assert_eq!(db.get(b"k").unwrap(), Some(Bytes::from_static(b"new")));
-    drop(guard);
-    assert_eq!(mvcc.ts.lock().1.watermark(), None);
+    let next = mvcc.latest_commit_ts() + 1;
+    // Model the gap between batch installation and ordered publication.
+    db.inner
+        .state
+        .read()
+        .memtable
+        .put_batch(&[
+            (KeySlice::from_slice(b"k", next), b""),
+            (KeySlice::from_slice(b"added", next), b"new"),
+        ])
+        .unwrap();
+    assert_eq!(db.get(b"k").unwrap(), Some(Bytes::from_static(b"old")));
+    assert_eq!(db.get(b"added").unwrap(), None);
+    mvcc.update_commit_ts(next);
+    assert_eq!(db.get(b"k").unwrap(), None);
+    assert_eq!(db.get(b"added").unwrap(), Some(Bytes::from_static(b"new")));
 }
 
 #[test]
-fn standalone_reads_release_readers_on_all_exits() {
+fn point_snapshot_survives_flush_and_gc_without_pinning_watermark() {
+    let dir = tempdir().unwrap();
+    let options = LsmStorageOptions::default_for_compaction_test(CompactionOptions::NoCompaction);
+    let db = MiniLsm::open(&dir, options).unwrap();
+    db.put(b"sst", b"old").unwrap();
+    db.put(b"deleted", b"old").unwrap();
+    db.force_flush().unwrap();
+    let path = db.inner.path_of_sst(db.inner.state.read().l0_sstables[0]);
+    assert!(path.exists());
+    db.put(b"mem", b"old").unwrap();
+    db.delete(b"deleted").unwrap();
+
+    // Pause the lookup after snapshot capture. Advance both the timestamp
+    // and the layout on another thread before reading any of the old blocks.
+    let snapshot = db.inner.point_snapshot(None);
+    let mvcc = db.inner.mvcc();
+    assert_eq!(mvcc.ts.lock().1.watermark(), None);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            db.put(b"mem", b"new").unwrap();
+            db.put(b"deleted", b"new").unwrap();
+            db.delete(b"sst").unwrap();
+            db.force_flush().unwrap();
+            db.put(b"late", b"new").unwrap();
+            db.force_flush().unwrap();
+            db.force_full_compaction().unwrap();
+        });
+    });
+
+    assert!(!path.exists());
+    assert_eq!(mvcc.watermark(), mvcc.latest_commit_ts());
+    let old = Some(Bytes::from_static(b"old"));
+    let new = Some(Bytes::from_static(b"new"));
+    assert_eq!(snapshot.get(b"sst").unwrap(), old);
+    assert_eq!(snapshot.get(b"mem").unwrap(), old);
+    assert_eq!(snapshot.get(b"deleted").unwrap(), None);
+    assert_eq!(snapshot.get(b"late").unwrap(), None);
+    assert_eq!(db.get(b"sst").unwrap(), None);
+    for key in [b"mem".as_slice(), b"deleted", b"late"] {
+        assert_eq!(db.get(key).unwrap(), new);
+    }
+}
+
+#[test]
+fn standalone_reads_preserve_transaction_watermark() {
     for serializable in [false, true] {
         let dir = tempdir().unwrap();
         let mut options =

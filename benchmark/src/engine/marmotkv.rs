@@ -159,6 +159,10 @@ impl MarmotKvEngine {
             "userspace_bufwriter_8KiB (no flush() per put; synced on memtable freeze)".to_string()
         };
 
+        params.insert(
+            "block_cache_backend".into(),
+            mini_lsm::internal::BLOCK_CACHE_BACKEND.into(),
+        );
         params.insert("block_size_bytes".into(), options.block_size.to_string());
         params.insert(
             "memtable_size_bytes".into(),

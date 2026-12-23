@@ -96,21 +96,18 @@ impl LsmStorageState {
     }
 }
 
-impl LsmStorageInner {
-    /// Get a key from the storage.
-    pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
-        // A standalone read never commits, so even serializable mode needs no read set.
-        let guard = self.mvcc().read_guard();
-        self.get_with_ts(key, guard.read_ts())
-    }
+/// One layout and its visibility boundary. The active MemTable may still
+/// receive newer versions, but neither it nor the SSTs are pruned in place.
+pub(crate) struct PointSnapshot {
+    state: Arc<LsmStorageState>,
+    read_ts: u64,
+    tiered: bool,
+}
 
-    pub(crate) fn get_with_ts(&self, key: &[u8], read_ts: u64) -> Result<Option<Bytes>> {
-        let _operation_guard = self.begin_operation()?;
-        let snapshot = {
-            let guard = self.state.read();
-            Arc::clone(&guard)
-        };
-
+impl PointSnapshot {
+    pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        let snapshot = &self.state;
+        let read_ts = self.read_ts;
         // MemTables are strictly ordered newest-to-oldest, and within each
         // MemTable keys are sorted by `(user_key ASC, ts DESC)`. Return
         // immediately on the first visible entry without building iterators.
@@ -127,14 +124,39 @@ impl LsmStorageInner {
             return Ok(None);
         }
         let target = KeySlice::from_slice(key, read_ts);
-        let tiered = matches!(
-            self.options.compaction_options,
-            CompactionOptions::Tiered(_)
-        );
         Ok(snapshot
-            .lookup_ssts(target, tiered)?
+            .lookup_ssts(target, self.tiered)?
             .filter(|hit| !hit.value().is_empty())
             .map(|hit| Bytes::copy_from_slice(hit.value())))
+    }
+}
+
+impl LsmStorageInner {
+    pub(crate) fn point_snapshot(&self, txn_ts: Option<u64>) -> PointSnapshot {
+        // Hold the layout stable while sampling the published timestamp. A
+        // newer layout could have GC'd the version at an earlier timestamp,
+        // and an older layout could miss writes to a replacement MemTable.
+        // Explicit transactions already pin their timestamp in the watermark.
+        let state = self.state.read();
+        let read_ts = txn_ts.unwrap_or_else(|| self.mvcc().latest_commit_ts());
+        PointSnapshot {
+            state: Arc::clone(&state),
+            read_ts,
+            tiered: matches!(
+                self.options.compaction_options,
+                CompactionOptions::Tiered(_)
+            ),
+        }
+    }
+
+    pub fn get(&self, key: &[u8]) -> Result<Option<Bytes>> {
+        let _operation_guard = self.begin_operation()?;
+        self.point_snapshot(None).get(key)
+    }
+
+    pub(crate) fn get_with_ts(&self, key: &[u8], read_ts: u64) -> Result<Option<Bytes>> {
+        let _operation_guard = self.begin_operation()?;
+        self.point_snapshot(Some(read_ts)).get(key)
     }
 
     /// Create an iterator over a range of keys.

@@ -431,7 +431,11 @@ impl LsmStorageInner {
         let path = path.as_ref();
         std::fs::create_dir_all(path)?;
         let block_cache_capacity_blocks = block_cache_capacity_blocks.max(1);
-        let block_cache = Arc::new(BlockCache::new(block_cache_capacity_blocks));
+        #[cfg(feature = "quick-cache")]
+        let capacity = usize::try_from(block_cache_capacity_blocks)?;
+        #[cfg(not(feature = "quick-cache"))]
+        let capacity = block_cache_capacity_blocks;
+        let block_cache = Arc::new(BlockCache::new(capacity));
 
         let compaction_controller = match &options.compaction_options {
             CompactionOptions::Leveled(options) => {
