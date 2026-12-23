@@ -48,3 +48,7 @@ harness = false
 [[bench]]
 name = "concurrent_write"
 harness = false
+
+[[bench]]
+name = "point_lookup"
+harness = false
